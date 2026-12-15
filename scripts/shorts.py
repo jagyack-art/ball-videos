@@ -32,6 +32,8 @@ class Video:
                                     "-pix_fmt", "yuv420p", self.tmp], stdin=subprocess.PIPE)
         self.events = []
         self.cache = {}
+        self.sim = 0.0          # physics time of the current sub-step
+        self.lead = 1.0 / FPS    # frames show the state one step ahead of their timestamp
 
     def clear(self):
         c = self.ctx; c.new_path(); c.set_source_rgb(0, 0, 0); c.paint()
@@ -88,7 +90,10 @@ class Video:
         return self.cache[key]
 
     def play(self, kind, f=440.0, gain=0.2, at=None):
-        self.events.append((self.t if at is None else at, kind, f, gain))
+        if at is None:
+            # start the sound on the exact frame where the event first appears on screen
+            at = max(0.0, math.ceil((self.sim - self.lead) * FPS - 1e-6) / FPS)
+        self.events.append((at, kind, f, gain))
 
     def finish(self, result, title, fmt):
         self.ff.stdin.close(); self.ff.wait()
@@ -156,8 +161,9 @@ def ring_rush(v):
     last_note, note_i, done_t = -1, 0, None
     sub = 6; dt = 1 / FPS / sub
     while True:
-        t = v.t
+        t = v.t; v.sim = t
         for _ in range(sub):
+            v.sim += dt
             for i in range(N): ang[i] += spin[i] * dt
             vel[:, 1] += G * dt; pos += vel * dt
             if k < N:
@@ -174,8 +180,8 @@ def ring_rush(v):
                     vv = vel[hit]; vv[out] -= 2 * vn[out, None] * n[out]
                     sp = np.hypot(*vv.T); vv *= np.maximum(1, 560 / np.maximum(sp, 1))[:, None]
                     vel[hit] = vv; pos[hit] = [CX, CY] + n * (r - BR)
-                    if out.any() and v.t - last_note > 0.06:
-                        v.play("note", penta(note_i % 12, 392), 0.16); note_i += 1; last_note = v.t
+                    if out.any() and v.sim - last_note > 0.045:
+                        v.play("note", penta(note_i % 12, 392), 0.16); note_i += 1; last_note = v.sim
                 if (ingap & (d - BR > r + 1)).any():
                     alive[k] = False
                     v.play("glass", 1400 + k * 60, 0.45); v.play("note", penta(k, 523), 0.3)
@@ -236,12 +242,13 @@ def colour_war(v):
     BR = 10; last = [-1] * 4; flips = 0
     sub = 10
     while True:
-        t = v.t
+        t = v.t; v.sim = t
         speed = 430 if t < 31 else 620
         if 30.9 < t <= 30.9 + 1 / FPS: v.play("boom", 60, 0.5)
         dt = 1 / FPS / sub
         if t < 61.5:
             for _ in range(sub):
+                v.sim += dt
                 for b in balls:
                     b[0] += b[2] * speed * dt; b[1] += b[3] * speed * dt
                     for axis in (0, 1):
@@ -252,8 +259,8 @@ def colour_war(v):
                             b[2 + axis] *= -1; continue
                         if grid[gy, gx] != b[4]:
                             grid[gy, gx] = b[4]; b[2 + axis] *= -1; flips += 1
-                            if v.t - last[b[4]] > 0.07:
-                                v.play("pluck", penta(b[4] * 3 + v.rng.randrange(4), 330), 0.22); last[b[4]] = v.t
+                            if v.sim - last[b[4]] > 0.035:
+                                v.play("pluck", penta(b[4] * 3 + v.rng.randrange(4), 330), 0.2); last[b[4]] = v.sim
                 # tiny jitter so no ball locks into a loop
                 for b in balls:
                     a = math.atan2(b[3], b[2]) + v.rng.uniform(-0.002, 0.002); b[2], b[3] = math.cos(a), math.sin(a)
@@ -295,11 +302,11 @@ def guess_tune(v):
     tsurf = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H); tctx = cairo.Context(tsurf)
     hue, ni, sub = v.rng.random(), 0, 8
     while True:
-        t = v.t
+        t = v.t; v.sim = t
         r = r0 + (rf - r0) * min(1, t / 60) ** 1.6
         if t < 60:
             for _ in range(sub):
-                dt = 1 / FPS / sub
+                dt = 1 / FPS / sub; v.sim += dt
                 vy += G * dt; x += vx * dt; y += vy * dt
                 dx, dy = x - CX, y - CY; d = math.hypot(dx, dy) or 1
                 if d + r > R:
@@ -335,7 +342,14 @@ def pendulum_wave(v):
     N, base, A, L = 24, 30, 0.55, 280
     hue0 = v.rng.random()
     rows = [380 + i * 27 for i in range(N)]
-    prev = [0.0] * N
+    v.lead = 0.0  # positions are worked out exactly for each frame's own time
+    edge = CX + L * math.sin(A)
+    # each pendulum taps its bell at the right-hand end of every swing: exactly at t = k * period
+    hits = [[k * 60 / (base + i) for k in range(int(62 * (base + i) / 60) + 1)] for i in range(N)]
+    for i in range(N):
+        for ht in hits[i]:
+            v.play("note", penta(i, 196), 0.075, at=ht)
+    v.play("boom", 60, 0.4, at=60.0); v.play("piano", note("C5"), 0.35, at=60.0)
     while True:
         t = v.t
         v.clear(); c = v.ctx
@@ -343,10 +357,13 @@ def pendulum_wave(v):
         for i in range(N):
             th = A * math.cos(2 * math.pi * (base + i) * t / 60)
             xs.append(CX + L * math.sin(th))
-            s = math.sin(2 * math.pi * (base + i) * t / 60)
-            if t > 0 and prev[i] < 0 <= s and t < 62:
-                v.play("note", penta(i, 196), 0.075)
-            prev[i] = s
+        # bells flash on each tap
+        for i in range(N):
+            ph = (t * (base + i) / 60) % 1.0
+            since = ph * 60 / (base + i)
+            glow = math.exp(-since * 14) if t < 62.2 else 0.15
+            c.new_sub_path(); c.set_source_rgba(*hsv(hue0 + i / N), 0.25 + 0.75 * glow)
+            c.rectangle(edge + 14, rows[i] - 9, 6, 18); c.fill()
         c.set_line_width(1); c.set_source_rgba(1, 1, 1, 0.12)
         for i in range(N): c.move_to(CX - L * 0.56, rows[i]); c.line_to(CX + L * 0.56, rows[i])
         c.stroke()
@@ -358,7 +375,6 @@ def pendulum_wave(v):
         sec = min(60, int(t))
         v.text(f"0:{sec:02d}", 1130, 64 if t >= 59.5 else 50, (1, 0.85, 0.2) if t >= 59.5 else (1, 1, 1))
         v.emit(1.4)
-        if 60 <= t < 60 + 1 / FPS: v.play("boom", 60, 0.4); v.play("piano", note("C5"), 0.35)
         if t > 63.5:
             return title, "aligned at 60s"
 
@@ -382,9 +398,10 @@ def marble_race(v):
     sub = 8
     while True:
         t = v.t
+        v.sim = t
         if standings_t is None:
             for _ in range(sub):
-                dt = 1 / FPS / sub
+                dt = 1 / FPS / sub; v.sim += dt
                 act = np.array([f is None for f in fin])
                 vel[act, 1] += G * dt; pos[act] += vel[act] * dt
                 for i in np.where(act)[0]:
@@ -394,7 +411,7 @@ def marble_race(v):
                         vn = vel[i] @ n
                         if vn < 0:
                             vel[i] -= 1.55 * vn * n; vel[i, 0] += v.rng.uniform(-25, 25)
-                            if v.t - last_tick > 0.045: v.play("tick", 1800 + i * 90, 0.18); last_tick = v.t
+                            if v.sim - last_tick > 0.03: v.play("tick", 1800 + i * 90, 0.16); last_tick = v.sim
                         pos[i] = pegs[j] + n * (PR + MR)
                     if pos[i, 0] < 50 + MR: pos[i, 0] = 50 + MR; vel[i, 0] = abs(vel[i, 0])
                     if pos[i, 0] > 670 - MR: pos[i, 0] = 670 - MR; vel[i, 0] = -abs(vel[i, 0])
@@ -460,9 +477,9 @@ def glass_smash(v):
     broken = 0; v.parts = []; done_t = None
     sub = 8
     while True:
-        t = v.t
+        t = v.t; v.sim = t
         for _ in range(sub):
-            dt = 1 / FPS / sub
+            dt = 1 / FPS / sub; v.sim += dt
             vy += G * dt; x += vx * dt; y += vy * dt
             if x < 60 + BR: x = 60 + BR; vx = abs(vx)
             if x > 660 - BR: x = 660 - BR; vx = -abs(vx)
@@ -477,7 +494,7 @@ def glass_smash(v):
                 v.play("glass", 1200 + broken * 18, 0.42)
                 if broken % 10 == 0:
                     v.play("boom", 60, 0.45); vx *= 1.06
-                if broken == NP: done_t = v.t
+                if broken == NP: done_t = v.sim
         v.clear(); c = v.ctx
         for i in range(broken, NP):
             yy = top + i * th; cl = hsv(hue0 + i / NP * 0.8, 0.45, 0.9)
@@ -501,12 +518,13 @@ def spiral_countdown(v):
     k = np.arange(N); th = np.sqrt(k / N) * 2 * math.pi * 11; rr = 30 + 400 * np.sqrt(k / N)
     px, py = CX + rr * np.cos(th), CY + rr * np.sin(th)
     rate = N / 58.0; eaten = 0; v.parts = []; last_tick = -1; end = None
+    v.lead = 0.0
     while True:
-        t = v.t
+        t = v.t; v.sim = t
         target = min(N, int((t - 1.0) * rate)) if t > 1 else 0
         while eaten < target:
             i = N - 1 - eaten; eaten += 1
-            if v.t - last_tick > 0.05: v.play("tick", 900 + eaten * 1.4, 0.22); last_tick = v.t
+            if t - last_tick > 0.03: v.play("tick", 900 + eaten * 1.4, 0.2); last_tick = t
             if eaten % 100 == 0:
                 v.play("note", penta(eaten // 100 + 3, 330), 0.35)
                 shards(v, px[i], py[i], hsv(hue0 + i / N), 18, (60, 300))
