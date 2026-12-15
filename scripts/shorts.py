@@ -412,6 +412,11 @@ def marble_race(v):
                                 n = dp / d; rv = (vel[j] - vel[i]) @ n
                                 if rv < 0: vel[i] += rv * n; vel[j] -= rv * n
                                 pos[i] -= n * (2 * MR - d) / 2; pos[j] += n * (2 * MR - d) / 2
+            if 5 <= len(order) < 8:
+                # no waiting for stragglers: the rest are placed by how far down they are
+                rest = sorted([i for i in range(8) if fin[i] is None], key=lambda i: -pos[i, 1])
+                for i in rest:
+                    fin[i] = len(order); order.append(i); points[i] += 8 - fin[i]
             if len(order) == 8:
                 if t > 58:
                     standings_t = t; v.play("boom", 60, 0.5); v.play("piano", note("C5"), 0.4)
@@ -428,10 +433,15 @@ def marble_race(v):
         v.text(title, 200, 44)
         if standings_t is None:
             v.text(f"HEAT {heat}", 270, 36, (1, 0.85, 0.2))
-            for k, i in enumerate(order):
-                ball(c, 80 + k * 80, 1130, 14, cols[i]); v.text(f"{k + 1}", 1185, 26, (1, 1, 1), x=80 + k * 80)
+            rank = sorted(range(8), key=lambda i: -points[i])
+            v.text("POINTS", 1112, 22, (0.7, 0.7, 0.8))
+            for k, i in enumerate(rank):
+                ball(c, 80 + k * 80, 1140, 14, cols[i]); v.text(f"{points[i]}", 1195, 26, (1, 1, 1), x=80 + k * 80)
         else:
             best = int(np.argmax(points))
+            pulse = 70 + 8 * math.sin((t - standings_t) * 6)
+            ball(c, CX, CY, pulse, cols[best])
+            v.text(f"{points[best]} POINTS", CY + 140, 40, (1, 1, 1))
             v.text(f"{names[best]} WINS OVERALL!", 1150, 52, cols[best])
         v.emit(1.2)
         if standings_t is not None and t > standings_t + 3.5:
