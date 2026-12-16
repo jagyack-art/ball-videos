@@ -104,7 +104,8 @@ class Video:
             s = self.snd(kind, f) * g; i0 = int(et * SR)
             m = min(len(s), len(aud) - i0); aud[i0:i0 + m] += s[:m]
         # gentle compressor + limiter
-        aud = np.tanh(aud * 1.3) * 0.85
+        # ceiling 0.75 (-2.5 dBFS) leaves room for AAC overshoot (0.85 peaked at -0.0 dB on glass_smash)
+        aud = np.tanh(aud * 1.3) * 0.75
         aud = aud[: int(SR * dur)]
         wav = self.out + ".wav"
         with wave.open(wav, "wb") as w:
@@ -515,7 +516,7 @@ def glass_smash(v):
 def spiral_countdown(v):
     title = v.rng.choice(["WATCH IT HIT ZERO", "1000 TO 0 IN ONE MINUTE", "WAIT FOR ZERO"])
     N = 1000; hue0 = v.rng.random()
-    k = np.arange(N); th = np.sqrt(k / N) * 2 * math.pi * 11; rr = 30 + 400 * np.sqrt(k / N)
+    k = np.arange(N); th = np.sqrt(k / N) * 2 * math.pi * 11; rr = 30 + 290 * np.sqrt(k / N)  # max 320 px: whole spiral inside the 720 px width
     px, py = CX + rr * np.cos(th), CY + rr * np.sin(th)
     rate = N / 58.0; eaten = 0; v.parts = []; last_tick = -1; end = None
     v.lead = 0.0
