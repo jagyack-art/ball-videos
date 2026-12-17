@@ -4,12 +4,20 @@ Usage: python3 scripts/shorts.py FORMAT SEED OUT.mp4
 FORMAT: ring_rush | colour_war | guess_tune | pendulum_wave | marble_race | glass_smash | spiral_countdown
 Prints one line: done: <seconds>s format=<f> title=<title> result=<what happened>
 Every format runs 61-66 s with something happening at least every second.
+
+Layout (TikTok safe zone, Playbook "Ball Escape" rule): drawing uses logical 720x1280 units, rendered at 1.5x to
+1080x1920. All text sits in the top band (title at TITLE_Y, counters/results at INFO_Y); the play area stays
+between y 335 and 1000, clear of TikTok's caption/username (bottom ~22%) and top tabs (top ~12%).
 """
 import math, os, random, subprocess, sys, wave
 import numpy as np, cairocffi as cairo, cv2
 
-W, H, FPS, SR = 720, 1280, 30, 44100
-CX, CY = W / 2, 690
+W, H, FPS, SR = 720, 1280, 30, 44100      # logical drawing units
+SCALE = 1.5
+PW, PH = int(W * SCALE), int(H * SCALE)    # output pixels: 1080x1920
+CX, CY = W / 2, 665
+TITLE_Y, INFO_Y = 215, 292                 # all on-screen text lives in this top band
+SAFE_BOTTOM = 1000                         # nothing drawn that matters below this (TikTok caption area)
 
 # ---------------- shared drawing / audio ----------------
 def hsv(h, s=0.85, v=1.0):
@@ -23,12 +31,14 @@ class Video:
     def __init__(self, out, seed):
         self.out, self.t, self.frame_no = out, 0.0, 0
         self.rng = random.Random(seed); np.random.seed(seed)
-        self.surf = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H)
+        self.surf = cairo.ImageSurface(cairo.FORMAT_RGB24, PW, PH)
         self.ctx = cairo.Context(self.surf)
+        self.ctx.scale(SCALE, SCALE)
         self.ctx.set_line_cap(cairo.LINE_CAP_ROUND)
         self.tmp = out + ".video.mp4"
-        self.ff = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{W}x{H}",
-                                    "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+        self.ff = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{PW}x{PH}",
+                                    "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "16",
+                                    "-profile:v", "high", "-maxrate", "18M", "-bufsize", "36M",
                                     "-pix_fmt", "yuv420p", self.tmp], stdin=subprocess.PIPE)
         self.events = []
         self.cache = {}
@@ -49,11 +59,11 @@ class Video:
         c.set_source_rgb(*rgb); c.show_text(s); c.new_path()
 
     def emit(self, glow=1.5, extra=None):
-        img = np.ndarray((H, W, 4), np.uint8, self.surf.get_data())[:, :, :3]
+        img = np.ndarray((PH, PW, 4), np.uint8, self.surf.get_data())[:, :, :3]
         if extra is not None:
             img = cv2.add(img, extra)
         small = cv2.resize(img, (W // 4, H // 4), interpolation=cv2.INTER_AREA)
-        g = cv2.resize(cv2.GaussianBlur(small, (0, 0), 4), (W, H), interpolation=cv2.INTER_LINEAR)
+        g = cv2.resize(cv2.GaussianBlur(small, (0, 0), 4), (PW, PH), interpolation=cv2.INTER_LINEAR)
         out = cv2.addWeighted(img, 1.0, g, glow, 0)
         self.ff.stdin.write(out.tobytes())
         self.frame_no += 1
@@ -104,15 +114,15 @@ class Video:
             s = self.snd(kind, f) * g; i0 = int(et * SR)
             m = min(len(s), len(aud) - i0); aud[i0:i0 + m] += s[:m]
         # gentle compressor + limiter
-        # ceiling 0.75 (-2.5 dBFS) leaves room for AAC overshoot (0.85 peaked at -0.0 dB on glass_smash)
-        aud = np.tanh(aud * 1.3) * 0.75
+        # ceiling 0.66 (-3.6 dBFS) leaves room for AAC overshoot (0.75 still peaked at 0.0 dB on dense glass_smash runs)
+        aud = np.tanh(aud * 1.3) * 0.66
         aud = aud[: int(SR * dur)]
         wav = self.out + ".wav"
         with wave.open(wav, "wb") as w:
             w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
             w.writeframes((aud * 32767).astype(np.int16).tobytes())
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.tmp, "-i", wav, "-c:v", "copy", "-c:a", "aac",
-                        "-b:a", "160k", "-shortest", self.out], check=True)
+                        "-b:a", "192k", "-movflags", "+faststart", "-shortest", self.out], check=True)
         os.remove(self.tmp); os.remove(wav)
         print(f"done: {dur:.1f}s format={fmt} title={title} result={result}")
 
@@ -149,7 +159,7 @@ def ring_rush(v):
     titles = ["CAN THE BALLS ESCAPE 20 RINGS?", "20 RINGS. HOW MANY BALLS?", "EVERY ESCAPE DOUBLES THE BALLS"]
     title = titles[v.rng.randrange(len(titles))]
     N, BR, G = 20, 5.5, 600.0
-    R = [72 + i * 14.5 for i in range(N)]
+    R = [72 + i * 13.5 for i in range(N)]   # outer ring 328: spans y 337-993
     hue0 = v.rng.random()
     col = [hsv(hue0 + i / N * 0.9) for i in range(N)]
     alive = [True] * N
@@ -214,9 +224,9 @@ def ring_rush(v):
             c.stroke()
         step_draw_shards(v)
         for p, h in zip(pos, hues): ball(c, p[0], p[1], BR, hsv(h), False)
-        v.text(title, 250, 46)
+        v.text(title, TITLE_Y, 46)
         left = N - k
-        v.text(f"{left} RINGS LEFT  ·  x{len(pos)}" if left else f"ESCAPED!  x{len(pos)} BALLS", 1130, 44,
+        v.text(f"{left} RINGS LEFT  ·  x{len(pos)}" if left else f"ESCAPED!  x{len(pos)} BALLS", INFO_Y, 40,
                hsv(v.t * 0.15) if left else (1, 0.85, 0.2))
         v.emit()
         if done_t is not None and v.t > max(done_t + 3.0, 61.5):
@@ -270,18 +280,19 @@ def colour_war(v):
             for gx in range(GN):
                 c.set_source_rgb(*dark[grid[gy, gx]]); c.rectangle(x0 + gx * CS + 1, y0 + gy * CS + 1, CS - 2, CS - 2); c.fill()
         for b in balls: ball(c, b[0], b[1], BR, cols[b[4]])
-        v.text(title, 250, 48)
-        if t >= 30.5 and t < 33: v.text("ROUND 2: DOUBLE SPEED!", 330, 36, (1, 0.85, 0.2))
+        v.text(title, TITLE_Y, 48)
         counts = [(grid == i).sum() for i in range(4)]
-        bw = W - 100; xx = 50
+        bw = W - 140; xx = 70
         for i in range(4):
             wdt = bw * counts[i] / grid.size
-            c.set_source_rgb(*cols[i]); c.rectangle(xx, 1060, wdt, 26); c.fill(); xx += wdt
+            c.set_source_rgb(*cols[i]); c.rectangle(xx, 302, wdt, 18); c.fill(); xx += wdt
         lead = int(np.argmax(counts))
-        if t < 61.5:
-            v.text(f"{names[lead]} LEADS  {100 * counts[lead] // grid.size}%", 1140, 40, cols[lead])
+        if t >= 30.5 and t < 33:
+            v.text("ROUND 2: DOUBLE SPEED!", 282, 34, (1, 0.85, 0.2))
+        elif t < 61.5:
+            v.text(f"{names[lead]} LEADS  {100 * counts[lead] // grid.size}%", 282, 34, cols[lead])
         else:
-            v.text(f"{names[lead]} WINS!", 1140, 60, cols[lead])
+            v.text(f"{names[lead]} WINS!", 286, 44, cols[lead])
         v.emit(1.2)
         if t > 61.5 and t < 61.5 + 1 / FPS: v.play("boom", 60, 0.6); v.play("piano", note("C5"), 0.4)
         if t > 64.0:
@@ -299,8 +310,7 @@ def guess_tune(v):
     R, G = 300.0, 1100.0
     x, y, vx, vy = CX + 40, CY - 120, v.rng.uniform(-260, 260), 0.0
     r0, rf = 14.0, R * 0.93
-    trail = np.zeros((H, W, 3), np.uint8)
-    tsurf = cairo.ImageSurface(cairo.FORMAT_RGB24, W, H); tctx = cairo.Context(tsurf)
+    tsurf = cairo.ImageSurface(cairo.FORMAT_RGB24, PW, PH); tctx = cairo.Context(tsurf); tctx.scale(SCALE, SCALE)
     hue, ni, sub = v.rng.random(), 0, 8
     while True:
         t = v.t; v.sim = t
@@ -320,18 +330,18 @@ def guess_tune(v):
                         tctx.new_path(); tctx.set_line_width(2); tctx.set_source_rgb(*hsv(hue, 0.8, 0.55))
                         tctx.arc(x, y, r, 0, 2 * math.pi); tctx.stroke()
                     x, y = CX + nx * (R - r), CY + ny * (R - r)
-        tarr = np.ndarray((H, W, 4), np.uint8, tsurf.get_data())[:, :, :3]
+        tarr = np.ndarray((PH, PW, 4), np.uint8, tsurf.get_data())[:, :, :3]
         if v.frame_no % 2 == 0:
             tarr[:] = cv2.addWeighted(tarr, 0.985, tarr, 0, 0)
         v.clear(); c = v.ctx
         c.set_line_width(6); c.set_source_rgb(*hsv(hue + 0.5)); c.new_sub_path(); c.arc(CX, CY, R + 4, 0, 2 * math.pi); c.stroke()
         ball(c, x, y, r, hsv(hue))
-        v.text(title, 250, 46)
+        v.text(title, TITLE_Y, 46)
         if t < 60:
-            v.text(f"NOTE {ni}", 1130, 40, hsv(hue))
+            v.text(f"NOTE {ni}", INFO_Y, 40, hsv(hue))
         else:
-            v.text("IT WAS...", 1080, 38)
-            v.text(name, 1150, 44, (1, 0.85, 0.2))
+            v.text("IT WAS...", 268, 30)
+            v.text(name, 318, 40, (1, 0.85, 0.2))
         v.emit(1.3, tarr)
         if 60 <= t < 60 + 1 / FPS: v.play("boom", 60, 0.5)
         if t > 64.5:
@@ -342,7 +352,7 @@ def pendulum_wave(v):
     title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL LINE UP AT 0:60", "24 PENDULUMS. 1 PERFECT MOMENT."])
     N, base, A, L = 24, 30, 0.55, 280
     hue0 = v.rng.random()
-    rows = [380 + i * 27 for i in range(N)]
+    rows = [352 + i * 27 for i in range(N)]   # 352-973
     v.lead = 0.0  # positions are worked out exactly for each frame's own time
     edge = CX + L * math.sin(A)
     # each pendulum taps its bell at the right-hand end of every swing: exactly at t = k * period
@@ -372,9 +382,9 @@ def pendulum_wave(v):
         for i in range(N): (c.move_to if i == 0 else c.line_to)(xs[i], rows[i])
         c.stroke()
         for i in range(N): ball(c, xs[i], rows[i], 10, hsv(hue0 + i / N))
-        v.text(title, 250, 44)
+        v.text(title, TITLE_Y, 44)
         sec = min(60, int(t))
-        v.text(f"0:{sec:02d}", 1130, 64 if t >= 59.5 else 50, (1, 0.85, 0.2) if t >= 59.5 else (1, 1, 1))
+        v.text(f"0:{sec:02d}", 300, 58 if t >= 59.5 else 46, (1, 0.85, 0.2) if t >= 59.5 else (1, 1, 1))
         v.emit(1.4)
         if t > 63.5:
             return title, "aligned at 60s"
@@ -385,8 +395,8 @@ def marble_race(v):
     names = ["RED", "BLUE", "GREEN", "YELLOW", "PINK", "CYAN", "ORANGE", "PURPLE"]
     cols = [PALETTE[n] for n in names]
     pegs = []
-    for row in range(15):
-        y = 400 + row * 44
+    for row in range(12):
+        y = 420 + row * 44
         off = 0 if row % 2 else 24
         for x in range(98 + off, 630, 48): pegs.append((x, y))
     pegs = np.array(pegs, float)
@@ -394,7 +404,7 @@ def marble_race(v):
     points = [0] * 8; heat = 0; standings_t = None
     def new_heat():
         xs = v.rng.sample(range(120, 600, 12), 8)
-        return np.array([[x, 330.0] for x in xs]), np.zeros((8, 2)), [None] * 8, []
+        return np.array([[x, 362.0] for x in xs]), np.zeros((8, 2)), [None] * 8, []
     pos, vel, fin, order = new_heat(); heat = 1; heat_start = 0.0; last_tick = -1
     sub = 8
     while True:
@@ -419,7 +429,7 @@ def marble_race(v):
                     sp = math.hypot(*vel[i])
                     if sp > 380: vel[i] *= 380 / sp
                     if sp < 25: vel[i] += [v.rng.uniform(-120, 120), 60]
-                    if pos[i, 1] > 1060:
+                    if pos[i, 1] > 950:
                         fin[i] = len(order); order.append(i); points[i] += 8 - fin[i]
                         v.play("note", penta(8 - fin[i], 392), 0.3)
                 for i in range(8):
@@ -442,25 +452,25 @@ def marble_race(v):
                     v.play("boom", 70, 0.35)
                     pos, vel, fin, order = new_heat(); heat += 1; heat_start = t
         v.clear(); c = v.ctx
-        c.set_line_width(3); c.set_source_rgb(0.4, 0.4, 0.5); c.rectangle(50, 320, 620, 760); c.stroke()
+        c.set_line_width(3); c.set_source_rgb(0.4, 0.4, 0.5); c.rectangle(50, 350, 620, 635); c.stroke()
         for (px, py) in pegs:
             c.new_sub_path(); c.set_source_rgb(0.55, 0.6, 0.9); c.arc(px, py, PR, 0, 2 * math.pi); c.fill()
-        c.set_source_rgb(1, 1, 1); c.rectangle(50, 1060, 620, 3); c.fill()
+        c.set_source_rgb(1, 1, 1); c.rectangle(50, 950, 620, 3); c.fill()
         for i in range(8):
             if fin[i] is None: ball(c, pos[i, 0], pos[i, 1], MR, cols[i])
-        v.text(title, 200, 44)
+        v.text(title, 200, 42)
         if standings_t is None:
-            v.text(f"HEAT {heat}", 270, 36, (1, 0.85, 0.2))
+            v.text(f"HEAT {heat}  ·  POINTS", 246, 28, (1, 0.85, 0.2))
             rank = sorted(range(8), key=lambda i: -points[i])
-            v.text("POINTS", 1112, 22, (0.7, 0.7, 0.8))
             for k, i in enumerate(rank):
-                ball(c, 80 + k * 80, 1140, 14, cols[i]); v.text(f"{points[i]}", 1195, 26, (1, 1, 1), x=80 + k * 80)
+                bx = 108 + k * 72
+                ball(c, bx, 278, 12, cols[i]); v.text(f"{points[i]}", 334, 24, (1, 1, 1), x=bx)
         else:
             best = int(np.argmax(points))
             pulse = 70 + 8 * math.sin((t - standings_t) * 6)
             ball(c, CX, CY, pulse, cols[best])
             v.text(f"{points[best]} POINTS", CY + 140, 40, (1, 1, 1))
-            v.text(f"{names[best]} WINS OVERALL!", 1150, 52, cols[best])
+            v.text(f"{names[best]} WINS OVERALL!", 290, 46, cols[best])
         v.emit(1.2)
         if standings_t is not None and t > standings_t + 3.5:
             return title, f"{heat} heats, {names[int(np.argmax(points))]} won"
@@ -470,11 +480,11 @@ def marble_race(v):
 # ---------------- 6. Glass Smash ----------------
 def glass_smash(v):
     title = v.rng.choice(["CAN IT BREAK ALL 100?", "100 PANES OF GLASS. 1 BALL.", "IT GETS FASTER EVERY 10 PANES"])
-    NP, top, bot = 100, 560, 1080
+    NP, top, bot = 100, 520, 990
     th = (bot - top) / NP
     hue0 = v.rng.random()
-    G = 2600.0; BR = 14
-    x, y, vx, vy = CX, 330.0, v.rng.choice([-1, 1]) * 240.0, 0.0
+    G = 1600.0; BR = 14   # bounce apex stays below the counter
+    x, y, vx, vy = CX, 380.0, v.rng.choice([-1, 1]) * 240.0, 0.0
     broken = 0; v.parts = []; done_t = None
     sub = 8
     while True:
@@ -499,12 +509,12 @@ def glass_smash(v):
         v.clear(); c = v.ctx
         for i in range(broken, NP):
             yy = top + i * th; cl = hsv(hue0 + i / NP * 0.8, 0.45, 0.9)
-            c.set_source_rgba(*cl, 0.55); c.rectangle(60, yy + 0.5, 600, th - 1.2); c.fill()
-            c.set_source_rgba(1, 1, 1, 0.9); c.rectangle(60, yy + 0.5, 600, 1); c.fill()
+            c.set_source_rgba(*cl, 0.6); c.rectangle(60, yy + 0.6, 600, th - 1.4); c.fill()
+            c.set_source_rgba(1, 1, 1, 0.45); c.rectangle(60, yy + 0.6, 600, 0.8); c.fill()   # soft edge: no shimmer after TikTok's compression
         step_draw_shards(v, 900)
         ball(c, x, y, BR, (1, 1, 1))
-        v.text(title, 250, 46)
-        v.text(f"{NP - broken} LEFT" if broken < NP else "ALL 100 BROKEN!", 1150 if broken < NP else 900, 48 if broken < NP else 58,
+        v.text(title, TITLE_Y, 46)
+        v.text(f"{NP - broken} LEFT" if broken < NP else "ALL 100 BROKEN!", INFO_Y, 44 if broken < NP else 50,
                (1, 0.85, 0.2) if broken == NP else hsv(hue0 + broken / NP))
         v.emit(1.3)
         if done_t is not None and v.t > max(done_t + 2.5, 61.5):
@@ -539,8 +549,8 @@ def spiral_countdown(v):
         if rem:
             ball(c, px[rem - 1], py[rem - 1], 11, (1, 1, 1))
         step_draw_shards(v, 500)
-        v.text(title, 250, 48)
-        v.text(f"{rem}", 1150, 72 if rem else 90, (1, 0.85, 0.2) if rem == 0 else (1, 1, 1))
+        v.text(title, TITLE_Y, 48)
+        v.text(f"{rem}", 305, 60 if rem else 70, (1, 0.85, 0.2) if rem == 0 else (1, 1, 1))
         v.emit(1.5)
         if rem == 0 and end is None:
             end = t; v.play("boom", 60, 0.6); v.play("piano", note("C5"), 0.4)
