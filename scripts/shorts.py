@@ -471,7 +471,8 @@ def marble_race(v):
             ball(c, CX, CY, pulse, cols[best])
             v.text(f"{points[best]} POINTS", CY + 140, 40, (1, 1, 1))
             v.text(f"{names[best]} WINS OVERALL!", 290, 46, cols[best])
-        v.emit(1.2)
+        # softer glow on the finale so the big winner ball keeps its true colour (orange read as yellow at 1.2)
+        v.emit(1.2 if standings_t is None else 0.35)
         if standings_t is not None and t > standings_t + 3.5:
             return title, f"{heat} heats, {names[int(np.argmax(points))]} won"
         if t > 80:
