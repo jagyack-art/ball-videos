@@ -58,6 +58,10 @@ class Video:
         c.move_to((CX if x is None else x) - e[2] / 2 - e[0], y)
         c.set_source_rgb(*rgb); c.show_text(s); c.new_path()
 
+    def follow(self, y=338):
+        # Playbook P15: follow ask, only in the last 3 s once the result is on screen, smaller than the result line
+        self.text("FOLLOW FOR A NEW ONE EVERY DAY", y, 24, (0.92, 0.92, 0.92))
+
     def emit(self, glow=1.5, extra=None):
         img = np.ndarray((PH, PW, 4), np.uint8, self.surf.get_data())[:, :, :3]
         if extra is not None:
@@ -228,6 +232,8 @@ def ring_rush(v):
         left = N - k
         v.text(f"{left} RINGS LEFT  ·  x{len(pos)}" if left else f"ESCAPED!  x{len(pos)} BALLS", INFO_Y, 40,
                hsv(v.t * 0.15) if left else (1, 0.85, 0.2))
+        if done_t is not None and t >= max(done_t + 3.0, 61.5) - 3.0:
+            v.follow(338)
         v.emit()
         if done_t is not None and v.t > max(done_t + 3.0, 61.5):
             return title, f"all {N} rings, {len(pos)} balls"
@@ -251,6 +257,7 @@ def colour_war(v):
         a = a if abs(math.cos(a)) > 0.3 and abs(math.sin(a)) > 0.3 else a + 0.6
         balls.append([x0 + (gx + 0.5) * CS, y0 + (gy + 0.5) * CS, math.cos(a), math.sin(a), i])
     BR = 10; last = [-1] * 4; flips = 0
+    for i in range(4): v.play("pluck", penta(i * 3, 330), 0.2, at=0.0)   # P14: sound with the first movement
     sub = 10
     while True:
         t = v.t; v.sim = t
@@ -293,6 +300,7 @@ def colour_war(v):
             v.text(f"{names[lead]} LEADS  {100 * counts[lead] // grid.size}%", 282, 34, cols[lead])
         else:
             v.text(f"{names[lead]} WINS!", 286, 44, cols[lead])
+            v.follow(342)
         v.emit(1.2)
         if t > 61.5 and t < 61.5 + 1 / FPS: v.play("boom", 60, 0.6); v.play("piano", note("C5"), 0.4)
         if t > 64.0:
@@ -308,7 +316,7 @@ def guess_tune(v):
     name = v.rng.choice(list(TUNES)); notes = [note(n) for n in TUNES[name].split()]
     title = v.rng.choice(["DO YOU RECOGNISE THE TUNE?", "NAME THIS SONG BEFORE THE END", "EVERY BOUNCE PLAYS A NOTE"])
     R, G = 300.0, 1100.0
-    x, y, vx, vy = CX + 40, CY - 120, v.rng.uniform(-260, 260), 0.0
+    x, y, vx, vy = CX + 40, CY + 150, v.rng.uniform(-260, 260), 400.0   # P14: first bounce by ~0.25 s
     r0, rf = 14.0, R * 0.93
     tsurf = cairo.ImageSurface(cairo.FORMAT_RGB24, PW, PH); tctx = cairo.Context(tsurf); tctx.scale(SCALE, SCALE)
     hue, ni, sub = v.rng.random(), 0, 8
@@ -342,6 +350,7 @@ def guess_tune(v):
         else:
             v.text("IT WAS...", 268, 30)
             v.text(name, 318, 40, (1, 0.85, 0.2))
+            if t >= 61.5: v.follow(344)
         v.emit(1.3, tarr)
         if 60 <= t < 60 + 1 / FPS: v.play("boom", 60, 0.5)
         if t > 64.5:
@@ -385,6 +394,7 @@ def pendulum_wave(v):
         v.text(title, TITLE_Y, 44)
         sec = min(60, int(t))
         v.text(f"0:{sec:02d}", 300, 58 if t >= 59.5 else 46, (1, 0.85, 0.2) if t >= 59.5 else (1, 1, 1))
+        if t >= 60.5: v.follow(338)
         v.emit(1.4)
         if t > 63.5:
             return title, "aligned at 60s"
@@ -404,7 +414,7 @@ def marble_race(v):
     points = [0] * 8; heat = 0; standings_t = None
     def new_heat():
         xs = v.rng.sample(range(120, 600, 12), 8)
-        return np.array([[x, 362.0] for x in xs]), np.zeros((8, 2)), [None] * 8, []
+        return np.array([[x, 362.0] for x in xs]), np.tile([0.0, 160.0], (8, 1)), [None] * 8, []   # P14: dropping from 0.0 s
     pos, vel, fin, order = new_heat(); heat = 1; heat_start = 0.0; last_tick = -1
     sub = 8
     while True:
@@ -471,6 +481,7 @@ def marble_race(v):
             ball(c, CX, CY, pulse, cols[best])
             v.text(f"{points[best]} POINTS", CY + 140, 40, (1, 1, 1))
             v.text(f"{names[best]} WINS OVERALL!", 290, 46, cols[best])
+            if t >= standings_t + 0.5: v.follow(334)
         # softer glow on the finale so the big winner ball keeps its true colour (orange read as yellow at 1.2)
         v.emit(1.2 if standings_t is None else 0.35)
         if standings_t is not None and t > standings_t + 3.5:
@@ -485,7 +496,7 @@ def glass_smash(v):
     th = (bot - top) / NP
     hue0 = v.rng.random()
     G = 1600.0; BR = 14   # bounce apex stays below the counter
-    x, y, vx, vy = CX, 380.0, v.rng.choice([-1, 1]) * 240.0, 0.0
+    x, y, vx, vy = CX, 380.0, v.rng.choice([-1, 1]) * 240.0, 300.0   # P14: first pane breaks by ~0.26 s
     broken = 0; v.parts = []; done_t = None
     sub = 8
     while True:
@@ -517,6 +528,8 @@ def glass_smash(v):
         v.text(title, TITLE_Y, 46)
         v.text(f"{NP - broken} LEFT" if broken < NP else "ALL 100 BROKEN!", INFO_Y, 44 if broken < NP else 50,
                (1, 0.85, 0.2) if broken == NP else hsv(hue0 + broken / NP))
+        if done_t is not None and t >= max(done_t + 2.5, 61.5) - 3.0:
+            v.follow(338)
         v.emit(1.3)
         if done_t is not None and v.t > max(done_t + 2.5, 61.5):
             return title, "all 100 broken"
@@ -529,11 +542,11 @@ def spiral_countdown(v):
     N = 1000; hue0 = v.rng.random()
     k = np.arange(N); th = np.sqrt(k / N) * 2 * math.pi * 11; rr = 30 + 290 * np.sqrt(k / N)  # max 320 px: whole spiral inside the 720 px width
     px, py = CX + rr * np.cos(th), CY + rr * np.sin(th)
-    rate = N / 58.0; eaten = 0; v.parts = []; last_tick = -1; end = None
+    rate = N / 59.0; eaten = 0; v.parts = []; last_tick = -1; end = None
     v.lead = 0.0
     while True:
         t = v.t; v.sim = t
-        target = min(N, int((t - 1.0) * rate)) if t > 1 else 0
+        target = min(N, int((t + 1 / FPS) * rate))   # P14: eating from the first frame
         while eaten < target:
             i = N - 1 - eaten; eaten += 1
             if t - last_tick > 0.03: v.play("tick", 900 + eaten * 1.4, 0.2); last_tick = t
@@ -552,6 +565,7 @@ def spiral_countdown(v):
         step_draw_shards(v, 500)
         v.text(title, TITLE_Y, 48)
         v.text(f"{rem}", 305, 60 if rem else 70, (1, 0.85, 0.2) if rem == 0 else (1, 1, 1))
+        if end is not None: v.follow(340)
         v.emit(1.5)
         if rem == 0 and end is None:
             end = t; v.play("boom", 60, 0.6); v.play("piano", note("C5"), 0.4)
