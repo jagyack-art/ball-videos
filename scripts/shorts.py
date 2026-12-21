@@ -1,9 +1,17 @@
 """Satisfying physics shorts for TikTok, all drawn and voiced in code (no third-party audio or images).
 
 Usage: python3 scripts/shorts.py FORMAT SEED OUT.mp4
-FORMAT: ring_rush | colour_war | guess_tune | pendulum_wave | marble_race | glass_smash | spiral_countdown
+FORMAT: pendulum_wave | orbit_sync | arc_sync | guess_tune | glass_smash
+        (held back, still working: ring_rush | colour_war | marble_race | spiral_countdown)
 Prints one line: done: <seconds>s format=<f> title=<title> result=<what happened>
 Every format runs 61-66 s with something happening at least every second.
+
+Quality (2026-12-21): 1080x1920 at 60 fps, x264 high profile with BT.709 colour, stereo 48 kHz AAC 256k with
+panning and a soft reverb. Files stay under ~75 MB so the raw GitHub link keeps working.
+
+Sync family (pendulum_wave, orbit_sync, arc_sync): every object starts together, drifts into patterns with a
+note on every hit, forms 2-4 lines at labelled moments, and lines up again at exactly 1:00 with a riser from
+0:55, a flash, a shockwave and a chord. The on-screen counts are worked out from the real positions.
 
 Layout (TikTok safe zone, Playbook "Ball Escape" rule): drawing uses logical 720x1280 units, rendered at 1.5x to
 1080x1920. All text sits in the top band (title at TITLE_Y, counters/results at INFO_Y); the play area stays
@@ -12,7 +20,7 @@ between y 335 and 1000, clear of TikTok's caption/username (bottom ~22%) and top
 import math, os, random, subprocess, sys, wave
 import numpy as np, cairocffi as cairo, cv2
 
-W, H, FPS, SR = 720, 1280, 30, 44100      # logical drawing units
+W, H, FPS, SR = 720, 1280, 60, 48000      # logical drawing units
 SCALE = 1.5
 PW, PH = int(W * SCALE), int(H * SCALE)    # output pixels: 1080x1920
 CX, CY = W / 2, 665
@@ -36,10 +44,16 @@ class Video:
         self.ctx.scale(SCALE, SCALE)
         self.ctx.set_line_cap(cairo.LINE_CAP_ROUND)
         self.tmp = out + ".video.mp4"
+        # BT.709 conversion and tags (ffmpeg's default RGB->YUV matrix is BT.601, which shifts colours on phones);
+        # aq-mode 3 keeps dark glows free of banding; maxrate 9M keeps a 65 s file under ~75 MB for GitHub.
         self.ff = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{PW}x{PH}",
-                                    "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "16",
-                                    "-profile:v", "high", "-maxrate", "18M", "-bufsize", "36M",
-                                    "-pix_fmt", "yuv420p", self.tmp], stdin=subprocess.PIPE)
+                                    "-r", str(FPS), "-i", "-",
+                                    "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p",
+                                    "-c:v", "libx264", "-preset", os.environ.get("SHORTS_PRESET", "slow"), "-crf", "15",
+                                    "-profile:v", "high", "-level", "4.2", "-maxrate", "9M", "-bufsize", "18M",
+                                    "-g", str(FPS * 2), "-x264-params", "aq-mode=3",
+                                    "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                                    "-color_range", "tv", self.tmp], stdin=subprocess.PIPE)
         self.events = []
         self.cache = {}
         self.sim = 0.0          # physics time of the current sub-step
@@ -94,6 +108,19 @@ class Video:
             n = int(SR * 0.7); t = np.arange(n) / SR
             noise = np.diff(np.random.randn(n), prepend=0) * np.exp(-t * 16) * 0.5
             s = noise + 0.25 * sum(np.sin(2 * np.pi * f * m * t) * np.exp(-t * (7 + j * 3)) for j, m in enumerate([1, 1.34, 1.79, 2.41]))
+        elif kind == "bell":    # sync-family note: rounder bell with a longer ring
+            n = int(SR * 0.9); t = np.arange(n) / SR
+            s = (np.sin(2 * np.pi * f * t) * np.exp(-t * 4) + 0.4 * np.sin(4 * np.pi * f * t) * np.exp(-t * 7)
+                 + 0.16 * np.sin(2 * np.pi * 3.01 * f * t) * np.exp(-t * 11) + 0.08 * np.sin(2 * np.pi * 4.2 * f * t) * np.exp(-t * 16))
+        elif kind == "chime":   # marks a pattern moment (2-4 lines)
+            n = int(SR * 1.8); t = np.arange(n) / SR
+            s = sum(a * np.sin(2 * np.pi * f * m * t) * np.exp(-t * d) for a, m, d in [(1, 1, 2.2), (0.5, 1.5, 3), (0.35, 2, 3.5), (0.2, 3, 5)])
+        elif kind == "riser":   # f = length in seconds; builds into the sync moment and stops dead on it
+            n = int(SR * f); t = np.arange(n) / SR; x = t / f
+            ph = 2 * np.pi * np.cumsum(140 * 2 ** (x * 3)) / SR
+            nz = np.cumsum(np.random.randn(n)); nz = nz - np.convolve(nz, np.ones(200) / 200, "same")
+            s = (np.sin(ph) * 0.55 + np.sin(ph * 1.5) * 0.25 + nz / (np.abs(nz).max() + 1e-9) * 0.5) * x ** 2.2
+            s[-int(SR * 0.01):] *= np.linspace(1, 0, int(SR * 0.01))
         elif kind == "boom":
             n = int(SR * 0.8); t = np.arange(n) / SR
             s = np.sin(2 * np.pi * (60 + 40 * np.exp(-t * 10)) * t) * np.exp(-t * 5) + 0.3 * np.random.randn(n) * np.exp(-t * 20)
@@ -103,30 +130,41 @@ class Video:
         self.cache[key] = s.astype(np.float32)
         return self.cache[key]
 
-    def play(self, kind, f=440.0, gain=0.2, at=None):
+    def play(self, kind, f=440.0, gain=0.2, at=None, pan=0.0):
         if at is None:
             # start the sound on the exact frame where the event first appears on screen
             at = max(0.0, math.ceil((self.sim - self.lead) * FPS - 1e-6) / FPS)
-        self.events.append((at, kind, f, gain))
+        self.events.append((at, kind, f, gain, max(-1.0, min(1.0, pan))))
 
     def finish(self, result, title, fmt):
         self.ff.stdin.close(); self.ff.wait()
         dur = self.frame_no / FPS
-        aud = np.zeros(int(SR * (dur + 2)), np.float32)
-        for (et, kind, f, g) in self.events:
+        aud = np.zeros((2, int(SR * (dur + 2))), np.float32)
+        for (et, kind, f, g, pan) in self.events:
             if et >= dur: continue
             s = self.snd(kind, f) * g; i0 = int(et * SR)
-            m = min(len(s), len(aud) - i0); aud[i0:i0 + m] += s[:m]
+            m = min(len(s), aud.shape[1] - i0)
+            a = (pan + 1) * math.pi / 4          # equal-power pan, centre = full level in both ears
+            aud[0, i0:i0 + m] += s[:m] * math.sqrt(2) * math.cos(a)
+            aud[1, i0:i0 + m] += s[:m] * math.sqrt(2) * math.sin(a)
+        # soft room reverb: decorrelated decaying noise per ear, mixed low
+        rng = np.random.default_rng(7); n_ir = int(SR * 1.4); ti = np.arange(n_ir) / SR
+        nfft = 1 << int(np.ceil(np.log2(aud.shape[1] + n_ir)))
+        for ch in range(2):
+            ir = (rng.standard_normal(n_ir) * np.exp(-ti * 4.5)).astype(np.float32); ir[: int(SR * 0.012)] = 0
+            ir /= np.sqrt((ir ** 2).sum())
+            wet = np.fft.irfft(np.fft.rfft(aud[ch], nfft) * np.fft.rfft(ir, nfft), nfft)[: aud.shape[1]]
+            aud[ch] = aud[ch] + 0.22 * wet.astype(np.float32)
         # gentle compressor + limiter
         # ceiling 0.66 (-3.6 dBFS) leaves room for AAC overshoot (0.75 still peaked at 0.0 dB on dense glass_smash runs)
         aud = np.tanh(aud * 1.3) * 0.66
-        aud = aud[: int(SR * dur)]
+        aud = aud[:, : int(SR * dur)]
         wav = self.out + ".wav"
         with wave.open(wav, "wb") as w:
-            w.setnchannels(1); w.setsampwidth(2); w.setframerate(SR)
-            w.writeframes((aud * 32767).astype(np.int16).tobytes())
+            w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR)
+            w.writeframes((aud.T * 32767).astype(np.int16).tobytes())
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", self.tmp, "-i", wav, "-c:v", "copy", "-c:a", "aac",
-                        "-b:a", "192k", "-movflags", "+faststart", "-shortest", self.out], check=True)
+                        "-b:a", "256k", "-ar", str(SR), "-ac", "2", "-movflags", "+faststart", "-shortest", self.out], check=True)
         os.remove(self.tmp); os.remove(wav)
         print(f"done: {dur:.1f}s format={fmt} title={title} result={result}")
 
@@ -320,6 +358,7 @@ def guess_tune(v):
     r0, rf = 14.0, R * 0.93
     tsurf = cairo.ImageSurface(cairo.FORMAT_RGB24, PW, PH); tctx = cairo.Context(tsurf); tctx.scale(SCALE, SCALE)
     hue, ni, sub = v.rng.random(), 0, 8
+    last_note = -1.0
     while True:
         t = v.t; v.sim = t
         r = r0 + (rf - r0) * min(1, t / 60) ** 1.6
@@ -332,14 +371,18 @@ def guess_tune(v):
                     nx, ny = dx / d, dy / d; vn = vx * nx + vy * ny
                     if vn > 0:
                         vx -= 2 * vn * nx; vy -= 2 * vn * ny
+                        # no skimming round the wall: every bounce leaves with real inward speed
+                        vn2 = vx * nx + vy * ny
+                        if vn2 > -480: vx += (-480 - vn2) * nx; vy += (-480 - vn2) * ny
                         sp = math.hypot(vx, vy)
                         if sp < 700: vx *= 700 / sp; vy *= 700 / sp
-                        v.play("piano", notes[ni % len(notes)], 0.33); ni += 1; hue += 0.047
-                        tctx.new_path(); tctx.set_line_width(2); tctx.set_source_rgb(*hsv(hue, 0.8, 0.55))
-                        tctx.arc(x, y, r, 0, 2 * math.pi); tctx.stroke()
+                        if v.sim - last_note >= 0.11:   # the tune never plays faster than ~9 notes a second
+                            v.play("piano", notes[ni % len(notes)], 0.33); ni += 1; hue += 0.047; last_note = v.sim
+                            tctx.new_path(); tctx.set_line_width(2); tctx.set_source_rgb(*hsv(hue, 0.8, 0.55))
+                            tctx.arc(x, y, r, 0, 2 * math.pi); tctx.stroke()
                     x, y = CX + nx * (R - r), CY + ny * (R - r)
         tarr = np.ndarray((PH, PW, 4), np.uint8, tsurf.get_data())[:, :, :3]
-        if v.frame_no % 2 == 0:
+        if v.frame_no % max(1, FPS // 15) == 0:   # same fade speed at any frame rate
             tarr[:] = cv2.addWeighted(tarr, 0.985, tarr, 0, 0)
         v.clear(); c = v.ctx
         c.set_line_width(6); c.set_source_rgb(*hsv(hue + 0.5)); c.new_sub_path(); c.arc(CX, CY, R + 4, 0, 2 * math.pi); c.stroke()
@@ -356,48 +399,209 @@ def guess_tune(v):
         if t > 64.5:
             return title, name
 
-# ---------------- 4. Pendulum Wave ----------------
-def pendulum_wave(v):
-    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL LINE UP AT 0:60", "24 PENDULUMS. 1 PERFECT MOMENT."])
-    N, base, A, L = 24, 30, 0.55, 280
-    hue0 = v.rng.random()
-    rows = [352 + i * 27 for i in range(N)]   # 352-973
-    v.lead = 0.0  # positions are worked out exactly for each frame's own time
-    edge = CX + L * math.sin(A)
-    # each pendulum taps its bell at the right-hand end of every swing: exactly at t = k * period
-    hits = [[k * 60 / (base + i) for k in range(int(62 * (base + i) / 60) + 1)] for i in range(N)]
+# ---------------- 4. Sync family: pendulum_wave, orbit_sync, arc_sync ----------------
+# Shared engine. Each object i completes k[i] cycles in exactly 60 s, so all of them are back where they
+# started at 1:00. At t = 60*p/q they share only a few positions: those moments are found from the real
+# positions (phase keys) and labelled "N LINES" on screen, so every label is true.
+SYNC_T, HOLD = 60.0, 0.8      # at 1:00 the picture holds still for 0.8 s so the line-up is plain to see
+SYNC_END = 64.8
+
+def sync_tau(t):
+    """Motion time: runs with the clock, stops for HOLD seconds at 1:00, then carries on."""
+    return t if t < SYNC_T else (SYNC_T if t < SYNC_T + HOLD else t - HOLD)
+
+def find_pattern_moments(keyfn, lo=8.0, hi=52.0, gap=3.5):
+    cands = sorted({60.0 * p / q for q in range(2, 7) for p in range(1, q) if math.gcd(p, q) == 1})
+    out = []
+    for ts in cands:
+        if not (lo <= ts <= hi): continue
+        n = len(set(np.round(keyfn(ts), 2).tolist()))
+        if 2 <= n <= 4 and all(abs(ts - o[0]) >= gap for o in out):
+            out.append((ts, n))
+    return out
+
+def sync_hud(v, t, title, moments, hue0):
+    c = v.ctx
+    v.text(title, TITLE_Y, 44)
+    # timer: counts up, gold and pulsing for the last 5 s, then the result
+    if t < SYNC_T:
+        sec = int(t); pulse = math.exp(-(t % 1) * 6) if t >= SYNC_T - 5 else 0
+        v.text(f"0:{sec:02d}", 290, 50 + 10 * pulse, (1, 0.85, 0.2) if t >= SYNC_T - 5 else (1, 1, 1))
+    else:
+        v.text("1:00  ALL IN SYNC!", 290, 46 + 10 * math.exp(-(t - SYNC_T) * 5), (1, 0.85, 0.2))
+    # progress bar to 1:00 with a notch at every pattern moment
+    x0, x1, yb = 190, 530, 308
+    c.new_path(); c.set_source_rgba(1, 1, 1, 0.16); c.rectangle(x0, yb, x1 - x0, 4); c.fill()
+    fr = min(1.0, t / SYNC_T)
+    c.set_source_rgba(*(hsv(hue0 + t * 0.01, 0.6, 1) if t < SYNC_T else (1, 0.85, 0.2)), 0.9)
+    c.rectangle(x0, yb, (x1 - x0) * fr, 4); c.fill()
+    for ts, n in moments:
+        xx = x0 + (x1 - x0) * ts / SYNC_T; done = t >= ts
+        c.set_source_rgba(1, 1, 1, 0.9 if done else 0.4); c.rectangle(xx - 1.5, yb - 4, 3, 12); c.fill()
+    c.new_sub_path(); c.set_source_rgba(1, 0.85, 0.2, 1 if t >= SYNC_T else 0.6); c.arc(x1, yb + 2, 6, 0, 2 * math.pi); c.fill()
+    # pattern label for 1.5 s after each moment; follow line once the result is up (P15)
+    for ts, n in moments:
+        if ts <= t < ts + 1.5:
+            a = min(1, (ts + 1.5 - t) * 3)
+            v.text(f"{n} LINES", 340, 28, tuple(x * a + (1 - a) * 0 for x in hsv(hue0 + ts / 60, 0.5, 1)))
+    if t >= SYNC_END - 3:
+        v.follow(340)
+
+def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08):
+    """k: cycles per minute for each object; pos(t)->(xs, ys); key(t)->phase keys (equal key = same line);
+    draw(c, t, xs, ys, glow, boost) draws the scene; pans_fn(i, m) gives the stereo pan of hit m of object i."""
+    N = len(k); v.lead = 0.0
+    moments = find_pattern_moments(key)
     for i in range(N):
-        for ht in hits[i]:
-            v.play("note", penta(i, 196), 0.075, at=ht)
-    v.play("boom", 60, 0.4, at=60.0); v.play("piano", note("C5"), 0.35, at=60.0)
+        per = 60.0 / k[i]
+        for m in range(int(SYNC_END / per) + 2):
+            ht = m * per
+            if ht > SYNC_T + 1e-6: ht += HOLD     # hits after the hold come later by the hold
+            if ht <= SYNC_END + 0.5:
+                v.play("bell", pitches[i], gain * (0.55 if m == 0 or abs(ht - SYNC_T) < 1e-6 else 1), at=ht, pan=pans_fn(i, m))
+    for ts, n in moments:
+        v.play("chime", pitches[min(N - 1, N // 2 + 5)] * 2, 0.11, at=ts)
+    v.play("riser", 5.0, 0.2, at=SYNC_T - 5.0)
+    for s in range(int(SYNC_T) - 5, int(SYNC_T)):
+        v.play("tick", 2200, 0.16, at=float(s))
+    v.play("boom", 55, 0.55, at=SYNC_T)
+    for j, f in enumerate([pitches[0], pitches[0] * 1.5, pitches[0] * 2, pitches[0] * 2.52, pitches[0] * 3]):
+        v.play("piano", f, 0.14, at=SYNC_T, pan=-0.4 + 0.2 * j)
+    v.parts = []; burst = False
+    kk = np.array(k, float)
     while True:
-        t = v.t
+        t = v.t; tau = sync_tau(t)
+        xs, ys = pos(tau)
+        since = (tau * kk / 60.0 % 1.0) * 60.0 / kk
+        if SYNC_T <= t < SYNC_T + HOLD: since = since * 0 + (t - SYNC_T)
+        glow = np.exp(-since * 9.0)
+        boost = 0.0
+        for ts, n in moments:
+            if ts <= t < ts + 1.0: boost = max(boost, math.exp(-(t - ts) * 4) * 0.6)
+        if t >= SYNC_T: boost = max(boost, math.exp(-(t - SYNC_T) * 3) * 1.2)
         v.clear(); c = v.ctx
-        xs = []
-        for i in range(N):
-            th = A * math.cos(2 * math.pi * (base + i) * t / 60)
-            xs.append(CX + L * math.sin(th))
-        # bells flash on each tap
-        for i in range(N):
-            ph = (t * (base + i) / 60) % 1.0
-            since = ph * 60 / (base + i)
-            glow = math.exp(-since * 14) if t < 62.2 else 0.15
-            c.new_sub_path(); c.set_source_rgba(*hsv(hue0 + i / N), 0.25 + 0.75 * glow)
-            c.rectangle(edge + 14, rows[i] - 9, 6, 18); c.fill()
-        c.set_line_width(1); c.set_source_rgba(1, 1, 1, 0.12)
+        draw(c, tau, xs, ys, glow, boost)
+        c.save(); c.rectangle(0, 352, W, SAFE_BOTTOM - 352); c.clip()   # burst stays in the play area, off the text
+        if t >= SYNC_T:
+            if not burst:
+                burst = True
+                for i in range(N): shards(v, xs[i], ys[i], hsv(hue0 + i / N), 5, (120, 520))
+            dt = t - SYNC_T
+            cx, cy = float(np.mean(xs)), float(np.mean(ys))
+            for d0 in (0.0, 0.18):
+                u = (dt - d0) / 1.4
+                if 0 <= u < 1:
+                    c.new_sub_path(); c.set_line_width(7 * (1 - u) + 1); c.set_source_rgba(1, 0.9, 0.5, 0.7 * (1 - u))
+                    c.arc(cx, cy, 20 + 820 * u ** 0.7, 0, 2 * math.pi); c.stroke()
+        step_draw_shards(v, 260)
+        c.restore()
+        if t >= SYNC_T:   # one soft flash (no strobing)
+            c.set_source_rgba(1, 1, 1, 0.17 * math.exp(-(t - SYNC_T) * 6)); c.paint()
+        sync_hud(v, t, title, moments, hue0)
+        v.emit(1.45)
+        if t >= SYNC_END:
+            return moments
+
+def trail_pts(pos, t, K=9, dt=0.011):
+    return [pos(max(0.0, t - j * dt)) for j in range(K)]
+
+def pendulum_wave(v):
+    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL LINE UP AT 1:00", "24 PENDULUMS. 1 PERFECT MOMENT."])
+    N, base, A, L = 24, v.rng.choice([28, 30, 32]), 0.55, 280
+    hue0 = v.rng.random()
+    rows = np.array([352 + i * 27 for i in range(N)], float)   # 352-973
+    k = [base + i for i in range(N)]; kk = np.array(k, float)
+    edge = CX + L * math.sin(A)
+    def pos(t): return CX + L * np.sin(A * np.cos(2 * np.pi * kk * t / 60)), rows
+    def key(t): return np.round(pos(t)[0])
+    cols = [hsv(hue0 + i / N) for i in range(N)]
+    def draw(c, t, xs, ys, glow, boost):
+        c.set_line_width(1); c.set_source_rgba(1, 1, 1, 0.1)
         for i in range(N): c.move_to(CX - L * 0.56, rows[i]); c.line_to(CX + L * 0.56, rows[i])
         c.stroke()
-        c.set_line_width(2.5); c.set_source_rgba(*hsv(hue0 + t * 0.02), 0.6)
+        for i in range(N):   # bells flash on each tap
+            c.new_sub_path(); c.set_source_rgba(*cols[i], 0.22 + 0.78 * glow[i]); c.rectangle(edge + 14, rows[i] - 9, 6 + 6 * glow[i], 18); c.fill()
+        tp = trail_pts(pos, t)
+        for j in range(len(tp) - 1, 0, -1):
+            a = 0.32 * (1 - j / len(tp))
+            for i in range(N):
+                c.new_sub_path(); c.set_source_rgba(*cols[i], a); c.arc(tp[j][0][i], rows[i], 10 * (1 - 0.5 * j / len(tp)), 0, 2 * math.pi); c.fill()
+        c.set_line_width(2.5 + 3 * boost); c.set_source_rgba(*hsv(hue0 + t * 0.02), 0.55 + 0.4 * min(1, boost))
         for i in range(N): (c.move_to if i == 0 else c.line_to)(xs[i], rows[i])
         c.stroke()
-        for i in range(N): ball(c, xs[i], rows[i], 10, hsv(hue0 + i / N))
-        v.text(title, TITLE_Y, 44)
-        sec = min(60, int(t))
-        v.text(f"0:{sec:02d}", 300, 58 if t >= 59.5 else 46, (1, 0.85, 0.2) if t >= 59.5 else (1, 1, 1))
-        if t >= 60.5: v.follow(338)
-        v.emit(1.4)
-        if t > 63.5:
-            return title, "aligned at 60s"
+        for i in range(N): ball(c, xs[i], rows[i], 10 * (1 + 0.35 * glow[i] + 0.4 * boost), cols[i])
+    run_sync(v, title, k, [penta(i, 196) for i in range(N)], lambda i, m: -0.6 + 1.2 * i / (N - 1), pos, key, draw, hue0, 0.075)
+    return title, "aligned at 60s"
+
+def orbit_sync(v):
+    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL MEET AT THE TOP AT 1:00", "24 ORBITS. 1 PERFECT MOMENT."])
+    N, base = 24, v.rng.choice([14, 15, 16, 18])
+    hue0 = v.rng.random()
+    rad = np.array([44 + i * 10.7 for i in range(N)])   # up to 290: clear of the right-hand buttons
+    k = [base + i for i in range(N)]; kk = np.array(k, float)
+    def ang(t): return -math.pi / 2 + 2 * np.pi * kk * t / 60
+    def pos(t):
+        a = ang(t); return CX + rad * np.cos(a), CY + rad * np.sin(a)
+    def key(t): return np.round(np.degrees(ang(t)) % 360, 1) % 360
+    cols = [hsv(hue0 + i / N) for i in range(N)]
+    def draw(c, t, xs, ys, glow, boost):
+        for i in range(N):   # ring guides light up when their dot passes the top
+            c.new_sub_path(); c.set_line_width(1.2 + 2 * glow[i]); c.set_source_rgba(*cols[i], 0.08 + 0.5 * glow[i])
+            c.arc(CX, CY, rad[i], 0, 2 * math.pi); c.stroke()
+        c.set_line_width(2); c.set_source_rgba(1, 1, 1, 0.18); c.move_to(CX, CY - 20); c.line_to(CX, CY - rad[-1] - 14); c.stroke()
+        a = ang(t)
+        for i in range(N):   # comet tails
+            tail = min(1.1, 2 * math.pi * kk[i] / 60 * 0.16); segs = 10
+            for j in range(segs):
+                a1 = a[i] - tail * j / segs; a2 = a[i] - tail * (j + 1) / segs
+                c.new_sub_path(); c.set_line_width(9 * (1 - j / segs) + 1); c.set_source_rgba(*cols[i], 0.42 * (1 - j / segs))
+                c.arc(CX, CY, rad[i], a2, a1); c.stroke()
+        c.set_line_width(2.2 + 3 * boost); c.set_source_rgba(*hsv(hue0 + 0.5 + t * 0.02, 0.5, 1), 0.5 + 0.4 * min(1, boost))
+        c.move_to(CX, CY)
+        for i in range(N): c.line_to(xs[i], ys[i])
+        c.stroke()
+        for i in range(N): ball(c, xs[i], ys[i], 7.5 * (1 + 0.45 * glow[i] + 0.4 * boost), cols[i])
+        ball(c, CX, CY, 6, (1, 1, 1), False)
+    run_sync(v, title, k, [penta(i, 130.81) for i in range(N)], lambda i, m: -0.5 + 1.0 * i / (N - 1), pos, key, draw, hue0, 0.085)
+    return title, "aligned at 60s"
+
+def arc_sync(v):
+    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL LAND TOGETHER AT 1:00", "21 ARCS. 1 PERFECT MOMENT."])
+    N, base = 21, v.rng.choice([6, 7, 8])
+    hue0 = v.rng.random()
+    AX, FY = 350.0, 930.0
+    rx = np.array([44 + i * 10.8 for i in range(N)])   # 44-260: ends at x 90-610, clear of the right-hand buttons
+    ry = rx * 1.55                                     # tall arches fill the play area (top at y ~527)
+    k = [2 * (base + i) for i in range(N)]; kk = np.array(k, float)   # even: every dot is back on the left at 1:00
+    def u_of(t):
+        s = kk * t / 60; seg = np.floor(s); f = s - seg
+        return np.where(seg % 2 == 0, f, 1 - f)
+    def pos(t):
+        ph = np.pi * (1 - u_of(t)); return AX + rx * np.cos(ph), FY - ry * np.sin(ph)
+    def key(t): return np.round(u_of(t), 3)
+    cols = [hsv(hue0 + i / N) for i in range(N)]
+    def draw(c, t, xs, ys, glow, boost):
+        for i in range(N):
+            c.save(); c.translate(AX, FY); c.scale(rx[i], ry[i]); c.new_sub_path(); c.arc(0, 0, 1, math.pi, 2 * math.pi); c.restore()
+            c.set_line_width(1.2 + 2.2 * glow[i]); c.set_source_rgba(*cols[i], 0.09 + 0.55 * glow[i]); c.stroke()
+        c.set_line_width(3); c.set_source_rgba(1, 1, 1, 0.35); c.move_to(AX - rx[-1] - 16, FY); c.line_to(AX + rx[-1] + 16, FY); c.stroke()
+        u = u_of(t)
+        for i in range(N):   # floor sparks where each dot lands
+            if glow[i] > 0.05:
+                side = -1 if u[i] < 0.5 else 1
+                c.new_sub_path(); c.set_source_rgba(*cols[i], 0.8 * glow[i]); c.arc(AX + side * rx[i], FY, 4 + 10 * glow[i], 0, 2 * math.pi); c.fill()
+        tp = trail_pts(pos, t)
+        for j in range(len(tp) - 1, 0, -1):
+            a = 0.34 * (1 - j / len(tp))
+            for i in range(N):
+                c.new_sub_path(); c.set_source_rgba(*cols[i], a); c.arc(tp[j][0][i], tp[j][1][i], 8.5 * (1 - 0.5 * j / len(tp)), 0, 2 * math.pi); c.fill()
+        c.set_line_width(2.2 + 3 * boost); c.set_source_rgba(*hsv(hue0 + 0.5 + t * 0.02, 0.5, 1), 0.5 + 0.4 * min(1, boost))
+        for i in range(N): (c.move_to if i == 0 else c.line_to)(xs[i], ys[i])
+        c.stroke()
+        for i in range(N): ball(c, xs[i], ys[i], 8.5 * (1 + 0.45 * glow[i] + 0.4 * boost), cols[i])
+    pit = [penta(i, 146.83) for i in range(N)]
+    run_sync(v, title, k, pit, lambda i, m: -0.65 if m % 2 == 0 else 0.65, pos, key, draw, hue0, 0.09)
+    return title, "aligned at 60s"
 
 # ---------------- 5. Marble Race ----------------
 def marble_race(v):
@@ -574,7 +778,8 @@ def spiral_countdown(v):
         if end is not None and t > end + 3:
             return title, "reached zero"
 
-FORMATS = {f.__name__: f for f in [ring_rush, colour_war, guess_tune, pendulum_wave, marble_race, glass_smash, spiral_countdown]}
+FORMATS = {f.__name__: f for f in [pendulum_wave, orbit_sync, arc_sync, guess_tune, glass_smash,
+                                   ring_rush, colour_war, marble_race, spiral_countdown]}
 
 if __name__ == "__main__":
     fmt, seed, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
