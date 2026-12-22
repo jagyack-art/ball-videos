@@ -92,8 +92,8 @@ def config(fmt, seed, palette=None):
                 6: (srgb(P["plinth"], 1.5), .5, .04, 0, 0, 0, 2)}
         title = rng.choice(["Every last cube", "Wait for the last cube", "Shaving soap to nothing"]); result = f"{15 * k * m} cubes"
     else:
-        P = ZEN[seed % len(ZEN) if palette is None else palette]; par = rng.randint(0, 1); rows = 8; waves = sum(3 if (j + par) & 1 else 2 for j in range(rows))
-        prm[0:9] = [2.45, .135, .115, 1.72, 5.6, rows, par, .62, 230]; prm[10:20] = [.10 * rng.choice([-1, 1]), -.12, .92, .98, 132, 112, 3.2, -2.6, -1.2, 97]; prm[20:26] = [.60, .84, .965, .990, -2.6, 9.2]
+        P = ZEN[seed % len(ZEN) if palette is None else palette]; par = 0; rows = 8; waves = sum(3 if (j + par) & 1 else 2 for j in range(rows))
+        prm[0:9] = [2.12, .135, .115, 1.50, 5.6, rows, par, .62, 260]; prm[10:20] = [.10 * rng.choice([-1, 1]), -.12, .92, .98, 124, 118, 4.3, -2.9, .65, 107]; prm[20:26] = [.60, .84, .965, .990, -2.4, 9.1]
         mid = [.6 * a + .4 * b for a, b in zip(srgb(P["c"][0]), srgb(P["c"][1]))]
         look = dict(base, L=nrm([-.80, .28, .56]), Lc=[3.6, 3.3, 2.8], L2=nrm([.6, -.5, .6]), L2c=[.30, .38, .55], sky=[.34, .42, .58], gnd=[.14, .14, .18], lsize=.35, ztab=-.6, tabc=mid, tabc2=srgb(P["c"][2]),
                     tabrough=.7, tabspec=.03, poolr=11, gmix=.55, gvar=.16, gspec=.04, gspark=2.2, grough=.55, aper=26, aorad=.35, aostr=1.3, expo=.95, sat=1.05, vig=.28, tintlo=[.96, .99, 1.05], tinthi=[1.04, 1.0, .95],
@@ -165,6 +165,8 @@ def render_chunk(cfg, wd, c0):
     v = Video(f"{wd}/tmp_{c0:05d}", cfg["seed"]); ov = overlays(v, cfg); buf = np.zeros((PH, PW, 3), np.uint8)
     for k in range(s0, min(NF, c0 + CHUNK)):
         lib.asmr_step()
+        if k == 0:                       # settle the anti-aliasing on the opening frame so the grain does not visibly sharpen up
+            for _ in range(WARM): lib.asmr_render(None, None, 0, 0)
         if k < c0: lib.asmr_render(None, None, 0, 0); continue
         lib.asmr_render(fptr(buf), fptr(overlay_at(ov, k)), 180, 560)
         v.ff.stdin.write((cv2.flip(buf, 1) if cfg["mirror"] else buf).tobytes())
@@ -235,14 +237,24 @@ def sound(cfg, e, wav):
     tone = np.zeros_like(mix)   # room tone at about -62 dBFS
     for ch in (0, 1):
         r = sosfilt(butter(1, [45, 700], "band", fs=SR, output="sos"), rng.standard_normal(ns)); tone[ch] = r / r.std() * 10 ** (-60 / 20)
-    out = mix; target, ceil = -16.0, 10 ** (-2.2 / 20)
-    for _ in range(6):
-        out = limiter(out * 10 ** ((target - lufs(out)) / 20), ceil)
-    out = out + tone; out[:, -int(.35 * SR):] *= np.linspace(1, 0, int(.35 * SR)) ** 1.5
+    # master to -16 LUFS. AAC can overshoot on sharp clicks, so the ceiling is lowered until the ENCODED sound peaks under -1.3 dB
+    ceil_db = -2.2
+    for _ in range(5):
+        out = mix
+        for _ in range(6): out = limiter(out * 10 ** ((-16.0 - lufs(out)) / 20), 10 ** (ceil_db / 20))
+        out = out + tone; out[:, :48] *= np.linspace(0, 1, 48); out[:, -int(.35 * SR):] *= np.linspace(1, 0, int(.35 * SR)) ** 1.5; save_wav(wav, out, rng)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-c:a", "aac", "-b:a", "256k", wav + ".m4a"], check=True); lu, tp = loudness(wav + ".m4a"); os.remove(wav + ".m4a")
+        if tp <= -1.3: break
+        ceil_db -= tp + 1.6
+    return dict(lufs=lu, true_peak=tp, ceiling=round(ceil_db, 2), events=len(e))
+
+def save_wav(wav, out, rng):
     import wave
     with wave.open(wav, "wb") as w:
         w.setnchannels(2); w.setsampwidth(2); w.setframerate(SR); d = rng.uniform(-.5, .5, out.shape) + rng.uniform(-.5, .5, out.shape); w.writeframes((np.clip(out * 32767 + d * .5, -32767, 32767)).astype(np.int16).T.tobytes())
-    return dict(lufs=round(float(lufs(out)), 2), true_peak=round(true_peak(out), 2), events=len(e))
+def loudness(path):
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True).stderr.split("Summary:")[-1]
+    return tuple(float(re.search(k + r":\s+(-?[\d.]+)", r).group(1)) for k in ("I", "Peak"))
 
 def mux(wd, wav, out):
     lst = f"{wd}/list.txt"; open(lst, "w").write("".join(f"file '{os.path.abspath(wd)}/chunk_{c:05d}.mp4'\n" for c in range(0, NF, CHUNK)))
@@ -265,9 +277,8 @@ def make(fmt, seed, out, palette=None, keep=False):
 
 def check(path):
     p = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", path], capture_output=True, text=True).stdout); v = [s for s in p["streams"] if s["codec_type"] == "video"][0]; a = [s for s in p["streams"] if s["codec_type"] == "audio"][0]
-    r = subprocess.run(["ffmpeg", "-hide_banner", "-nostats", "-i", path, "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True).stderr.split("Summary:")[-1]
-    num = lambda k: float(re.search(k + r":\s+(-?[\d.]+)", r).group(1)); mb = os.path.getsize(path) / 1e6; dur = float(p["format"]["duration"])
-    rep = dict(size=f"{v['width']}x{v['height']}", fps=v["r_frame_rate"], seconds=round(dur, 2), audio=f"{a['sample_rate']} Hz {a['channels']} ch", MB=round(mb, 1), lufs=num("I"), true_peak=num("Peak"))
+    lu, tp = loudness(path); mb = os.path.getsize(path) / 1e6; dur = float(p["format"]["duration"])
+    rep = dict(size=f"{v['width']}x{v['height']}", fps=v["r_frame_rate"], seconds=round(dur, 2), audio=f"{a['sample_rate']} Hz {a['channels']} ch", MB=round(mb, 1), lufs=lu, true_peak=tp)
     rep["ok"] = rep["size"] == "1080x1920" and rep["fps"] == "60/1" and 61 <= dur <= 75 and a["sample_rate"] == "48000" and a["channels"] == 2 and mb < 100 and abs(rep["lufs"] + 16) <= 1 and rep["true_peak"] <= -1
     for t in (0, .5, 20, 40, 60, 62.5): subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", str(t), "-i", path, "-frames:v", "1", f"{path[:-4]}_check_{t}.png"])
     print(json.dumps(rep)); return rep
@@ -1020,7 +1031,7 @@ static void contact(int ia,int ib_,V3 p,V3 n,float d,float dt,float t,float mu,i
   // movement of the contact point over this sub-step
   V3 la=qinv(a->q,ra);V3 pa0=add(cp0[ia],qrot(cq0[ia],la));V3 mv=sub(p,pa0);if(b&&b->st==1){V3 lb=qinv(b->q,rb);V3 pb0=add(cp0[ib_],qrot(cq0[ib_],lb));mv=sub(mv,sub(p,pb0));}
   float vn=-dot(mv,n)/dt;if(vn>9&&a->cool<=0&&a->hit<1.6f){emit(t,E_TOK,a->x.x,vn*.03f,surf,0);a->land++;}
-  a->cool=.035f;if(b&&b->st==2&&vn>22&&b->land<9){b->st=1;b->still=0;b->hit=.9f;b->land+=3;}
+  a->cool=.035f;if(b&&b->st==2&&vn>22&&b->land<9){b->st=1;b->still=0;b->hit=.9f;b->land+=3;cp0[ib_]=b->x;cq0[ib_]=b->q;}
   float s=.75f*d/(wa+wb);V3 im=mul(n,s);V3 tn=sub(mv,mul(n,dot(mv,n)));float tl=len(tn);if(tl>1e-7f){V3 td=mul(tn,1/tl);V3 rt=cross(ra,td);float wt=1+dot(rt,rt)*II+(wb>0?1.5f:0);float f=fminf(tl/wt*.8f,mu*s+tl/wt*.12f);im=mad(im,td,-f);}
   push_(a,ra,im);if(b&&b->st==1)push_(b,rb,mul(im,-1));}
 #define CGX 40
@@ -1124,13 +1135,13 @@ static void soap_camera(float t){
 #define HAVE_ZEN 1
 #define ZDX .0125f
 #define ZNX 1440           // 18.0 cm
-#define ZNY 2160           // 27.0 cm
+#define ZNY 2560           // 32.0 cm
 #define ZX0 (-9.0f)
-#define ZY0 (-12.5f)
+#define ZY0 (-13.0f)
 #define ZG .0265f          // grain spacing
 #define ZGX 679
-#define ZGY 1018
-#define NT_ 7
+#define ZGY 1208
+#define NT_ 6
 typedef struct{float t0,dur,move;float x,y,a0,a1;int last;}Sweep;
 static struct{int ns;Sweep s[80];Rng r;float ang;int dug;V3 lagp[NT_][24];int lagn;}S3;
 static float*zh_,*zox,*zoy;static int warm_zen=1;static float zR,zD,zA;
@@ -1144,7 +1155,7 @@ static float tiner(int i){return .42f+(zR-.42f)*i/(NT_-1);}
 static void zen_init(int seed){
   if(!zh_){zh_=al(ZNX*ZNY*4);zox=al(ZGX*ZGY*4);zoy=al(ZGX*ZGY*4);ztmp=al(ZNX*ZNY*4);zrc=al(ZGX*ZGY*4);}
   memset(&S3,0,sizeof S3);memset(&CR,0,sizeof CR);S3.r.s=seed*998877ull+3;Rng*r=&S3.r;for(int i=0;i<8;i++)rnd(r);zR=PRM[0];zD=PRM[1];zA=PRM[2];float step=PRM[3],ytop=PRM[4];int rows=(int)PRM[5];
-  float w[80],mv[80],tot=0;int n=0;for(int j=0;j<rows;j++){int odd=(j+(int)PRM[6])&1;int rl=j&1;float y=ytop-j*step;int m=odd?3:2;for(int q=0;q<m;q++){int c=rl?m-1-q:q;Sweep*s=&S3.s[n];s->y=y;s->x=odd?(c-1)*2*zR:(c?zR:-zR);float a=0,b=PI;if(odd&&c==0){a=0;b=PI*.5f;}if(odd&&c==2){a=PI*.5f;b=PI;}
+  float w[80],mv[80],tot=0;int n=0;for(int j=0;j<rows;j++){int odd=(j+(int)PRM[6])&1;int rl=j&1;float y=ytop-j*step;int m=odd?3:2;for(int q=0;q<m;q++){int c=rl?m-1-q:q;if(j==rows-1&&m==3){static const int fin[3]={2,0,1};c=fin[q];}   /* the last wave to close is the one in the middle */ Sweep*s=&S3.s[n];s->y=y;s->x=odd?(c-1)*2*zR:(c?zR:-zR);float a=0,b=PI;if(odd&&c==0){a=0;b=PI*.5f;}if(odd&&c==2){a=PI*.5f;b=PI;}
       // left to right: the bar starts on the left (angle pi) and swings over the far side to angle 0
       if(!rl){s->a0=b;s->a1=a;}else{s->a0=a;s->a1=b;}w[n]=(odd&&c!=1)?.62f:1.f;w[n]*=rr(r,.93f,1.08f);if(n>=6&&n<9)w[n]*=.8f;mv[n]=q==m-1?.42f:.33f;n++;}}
   S3.ns=n;w[n-1]*=1.25f;mv[n-1]=0;for(int i=0;i<n;i++)tot+=w[i]+mv[i];float t=-.12f,k=(60.f-t)/tot;for(int i=0;i<n;i++){S3.s[i].t0=t;S3.s[i].dur=w[i]*k;S3.s[i].move=mv[i]*k;t+=(w[i]+mv[i])*k;}
@@ -1331,7 +1342,7 @@ int asmr_load(const char*path){FILE*f=fopen(path,"rb");if(!f)return 1;size_t r=f
   if(FMT==2){r+=fread(&S2,sizeof S2,1,f);warm_soap=1;}
 #endif
 #ifdef HAVE_ZEN
-  if(FMT==3)zen_load(f);
+  if(FMT==3){zen_load(f);r++;}
 #endif
   fclose(f);have_hist=0;frame_no=fcount;return r<3;}
 '''
