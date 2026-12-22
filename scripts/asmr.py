@@ -67,6 +67,9 @@ LOOK = ["L:3", "Lc:3", "L2:3", "L2c:3", "sky:3", "gnd:3", "shadow_c:3", "shadow_
         "poolr", "gmix", "gvar", "gspec", "gspark", "grough", "gsss:3", "focus", "aper", "aorad", "aostr", "expo", "sat", "contrast", "vig", "tintlo:3", "tinthi:3",
         "softboxdir:3", "fog", "soap_l:3", "soap", "bloom", "tabtex", "L3:3", "aniso", "chip:3", "gi", "fall", "gobo", "tabkind", "facet", "toe"]
 
+# prime and coprime lengths: a rotation of three formats still walks through every size and every palette
+SOAP_BARS = [(15, 5, 6), (13, 5, 6), (16, 5, 5), (14, 4, 7), (16, 5, 6), (14, 5, 5), (15, 4, 7), (14, 5, 6), (13, 5, 5), (16, 4, 7), (15, 5, 5)]
+ZEN_ROWS = [8, 7, 9, 10]
 def config(fmt, seed, palette=None):
     """Everything that changes from video to video: palette, camera, counts. Returns a plain dict."""
     import random
@@ -84,17 +87,18 @@ def config(fmt, seed, palette=None):
                 5: (srgb("#4a4d52"), .45, .5, 1, 0, 0, 5), 6: ([.42, .43, .45], .30, .7, 1)}
         title = rng.choice(["Count the slices", "How many slices?", "Wait for the last slice"]); result = f"{n} slices"
     elif fmt == "soap_cubes":
-        P = SOAP[seed % len(SOAP) if palette is None else palette]; k, m = 5, 6
-        prm[0:4] = [k, m, 800, 24]; prm[10:18] = [-.34 + rng.uniform(-.04, .04), .10, .62 + rng.uniform(-.03, .03), -.05, 150, 0, -1.0, -.35]
+        P = SOAP[seed % len(SOAP) if palette is None else palette]
+        nc, k, m = SOAP_BARS[seed % len(SOAP_BARS)]          # columns, layers, rows: the number of cubes changes every time
+        prm[0:5] = [k, m, 800, 24, nc]; prm[10:18] = [-.34 + rng.uniform(-.04, .04), .10, .62 + rng.uniform(-.03, .03), -.05, 150 * min(1, 15 / nc), 0, -1.0, -.35 + .20 * (k - 5)]
         look = dict(base, L=nrm([.66, -.22, .66]), Lc=[4.3, 3.85, 3.3], L2=nrm([-.6, -.7, .45]), L2c=[.34, .39, .50], sky=[.20, .23, .28], gnd=[.08, .075, .07], lsize=.62, ztab=-2.5, tabrough=.9, tabspec=.02, poolr=6,
                     gmix=.8, gvar=.15, gspec=.03, grough=.6, facet=.8, gsss=[.20, .19, .17], aper=36, aorad=.36, aostr=1.5, expo=.70, contrast=1.10, sat=.95, vig=.26, bloom=.012, gi=1.1, fall=9,
                     tintlo=[.97, .99, 1.03], tinthi=[1.02, 1.0, .97], softboxdir=nrm([.35, -.55, .75]), soap_l=P["l"], soap=0, tabkind=3, L3=nrm([.3, -.6, .7]), aniso=.25)
         mats = {1: ([.5, .5, .5], .56, .035, 0, 2, 0, 4), 2: ([.50, .51, .53], .30, .7, 1), 3: (srgb("#b08a48"), .34, .6, 1), 4: (srgb(P["grip"]), .48, .04, 0, 0, 0, 3, (0, 0, 1, 0)), 5: (srgb(P["plinth"]), .52, .04, 0, 0, 0, 3, (0, 1, 0, 0)),
                 6: (srgb("#55585c"), .42, .5, 1, 0, 0, 5)}
-        title = rng.choice(["Every last cube", "Wait for the last cube", "Shaving soap to nothing"]); result = f"{15 * k * m} cubes"
+        title = rng.choice(["Every last cube", "Wait for the last cube", "Shaving soap to nothing"]); result = f"{nc * k * m} cubes"
     else:
-        P = ZEN[seed % len(ZEN) if palette is None else palette]; par = 0; rows = 8; waves = sum(3 if (j + par) & 1 else 2 for j in range(rows))
-        prm[0:9] = [2.12, .135, .115, 1.50, 5.6, rows, par, .62, 130]; prm[10:20] = [.10 * rng.choice([-1, 1]), -.12, .92, .98, 124, 118, 4.3, -2.9, .70, 97]; prm[20:26] = [.60, .80, .915, .970, -2.5, 9.15]
+        P = ZEN[seed % len(ZEN) if palette is None else palette]; rows = ZEN_ROWS[seed % len(ZEN_ROWS)]; par = rows & 1; waves = sum(3 if (j + par) & 1 else 2 for j in range(rows)); more = rows - 8
+        prm[0:9] = [2.12, .135, .115, 1.50, 5.6, rows, par, .62, 130]; prm[10:20] = [.10 * rng.choice([-1, 1]), -.12, .92, .98, 124, 118, 4.3, -2.9 - 1.5 * more, .70 - .62 * more, 97 - 6.5 * more]; prm[20:26] = [.60, .80, .915, .970, -2.5, 9.15]
         prm[26:28] = [30, 13]
         look = dict(base, L=nrm([-.80, .30, .50]), Lc=P["sun"], L2=nrm([.6, -.5, .6]), L2c=[.20, .25, .34], sky=[.165, .20, .27], gnd=[.09, .08, .075], lsize=.42, ztab=-1.25, tabc=srgb(P["cloth"]), tabc2=srgb(P["cloth"], .45),
                     tabrough=.9, tabspec=.02, poolr=12, gmix=.62, gvar=.08, gspec=.045, gspark=1.3, grough=.50, facet=.85, aper=30, aorad=.32, aostr=1.4, expo=.95, contrast=1.10, sat=1.0, vig=.28, bloom=.012, gi=1.1, fall=16, gobo=.62,
@@ -142,11 +146,11 @@ def overlay(v, lines):
     v.surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, PW, PH); v.ctx = cairo.Context(v.surf); v.ctx.scale(SCALE, SCALE)
     for s, y, size, rgb in lines: v.text(s, y, size, rgb)
     v.surf.flush(); o = np.ndarray((PH, PW, 4), np.uint8, v.surf.get_data()).copy(); a = o[:, :, 3]
-    sh = cv2.addWeighted(cv2.GaussianBlur(a, (0, 0), 5), .55, cv2.GaussianBlur(a, (0, 0), 22), .85, 0).astype(np.float32) * (1 - a / 255.0)
-    o[:, :, 3] = np.clip(a + sh * .80, 0, 255).astype(np.uint8); return o
+    near = np.minimum(1, cv2.GaussianBlur(a, (0, 0), 5).astype(np.float32) * (2.0 / 255)); wide = np.minimum(1, cv2.GaussianBlur(a, (0, 0), 30).astype(np.float32) * (2.4 / 255))
+    sh = 1 - (1 - .50 * near) * (1 - .46 * wide); o[:, :, 3] = np.clip(a + 255 * sh * (1 - a / 255.0), 0, 255).astype(np.uint8); return o   # a soft dark glow keeps it readable on pale sand
 def overlays(v, cfg):
     t = (cfg["title"], TITLE_Y, 50, (1, 1, 1)); a = overlay(v, [t])
-    b = overlay(v, [t, (cfg["result"], INFO_Y, 44, (1, .87, .42)), ("follow for a new one every day", 338, 25, (.95, .95, .95))])
+    b = overlay(v, [t, (cfg["result"], INFO_Y, 44, (1, .87, .42)), ("follow for a new one every day", 338, 26, (1, 1, 1))])
     if cfg["mirror"]: a, b = a[:, ::-1].copy(), b[:, ::-1].copy()
     return a, b
 def overlay_at(ov, k):
@@ -1075,16 +1079,17 @@ static void sand_camera(float t){
 
 // ---------------- format 2: scored soap, shaved off in tiny cubes with a ribbon tool ----------------
 #define HAVE_SOAP 1
-#define SN 15
+#define SNX 16             // most columns
+#define SN S2.nc            // columns in this bar
 #define SKMAX 6
 #define SMMAX 8
-#define MAXCB (SN*SKMAX*SMMAX)
+#define MAXCB (SNX*SKMAX*SMMAX)
 #define SS .34f
 #define SHP 2.5f
 typedef struct{float a,b,c,d;}Q4;
 typedef struct{V3 x,v,w,ox;Q4 q,oq;int st,land;float still,cool;float hit;}Cube;   // hit = seconds since it was cut free
 typedef struct{float t0,dur,turn;int dir,row,lay;}Stroke;
-static struct{int K,M,ns;Stroke s[64];Cube c[MAXCB];float adv;int done;Rng r;float freeT[MAXCB];float es[24],eth[24];}S2;
+static struct{int K,M,nc,ns;Stroke s[64];Cube c[MAXCB];float adv;int done;Rng r;float freeT[MAXCB];float es[24],eth[24];}S2;
 static int warm_soap=1;
 static inline int cid(int i,int j,int k){return (j*S2.K+k)*SN+i;}   // column i, row j (0=front), layer k (0=top)
 static inline V3 qrot(Q4 q,V3 v){V3 u=v3(q.b,q.c,q.d);V3 t=mul(cross(u,v),2);return add(add(v,mul(t,q.a)),cross(u,t));}
@@ -1096,7 +1101,7 @@ static V3 barpos(int i,int j,int k){return v3((i+.5f-SN*.5f)*SS,(j+.5f)*SS,(S2.K
 static float toolx(const Stroke*s,float t){float u=(t-s->t0)/s->dur;float e=SN*SS*.5f+.34f;float q;if(u<0)q=0;else if(u>1)q=1;else q=.80f*u+.20f*(u*u*(3-2*u))+.006f*sinf(u*19+s->lay*1.7f+s->row)*u*(1-u)*4;return s->dir*(-e+2*e*q);}
 static int curstroke(float t){int k=0;while(k<S2.ns-1&&t>=S2.s[k+1].t0)k++;return k;}
 static void soap_init(int seed){
-  memset(&S2,0,sizeof S2);memset(&CR,0,sizeof CR);S2.r.s=seed*7654321ull+5;Rng*r=&S2.r;for(int i=0;i<8;i++)rnd(r);S2.K=(int)PRM[0];S2.M=(int)PRM[1];S2.ns=S2.K*S2.M;
+  memset(&S2,0,sizeof S2);memset(&CR,0,sizeof CR);S2.r.s=seed*7654321ull+5;Rng*r=&S2.r;for(int i=0;i<8;i++)rnd(r);S2.K=(int)PRM[0];S2.M=(int)PRM[1];S2.nc=(int)PRM[4];S2.ns=S2.K*S2.M;
   float w[64],tw[64],tot=0;for(int s=0;s<S2.ns;s++){w[s]=rr(r,.92f,1.10f);if(s>=S2.ns*.42f&&s<S2.ns*.42f+3)w[s]*=.68f;if(s>=S2.ns-1)w[s]*=1.35f;tw[s]=.17f;if(s%S2.K==S2.K-1)tw[s]=.46f;if(s==S2.ns-1)tw[s]=0;tot+=w[s]+tw[s];}
   float span=60.05f,t=-.17f;float k=(span-t)/tot;for(int s=0;s<S2.ns;s++){Stroke*q=&S2.s[s];q->t0=t;q->dur=w[s]*k;q->turn=tw[s]*k;q->dir=s%2?-1:1;q->row=s/S2.K;q->lay=s%S2.K;t+=q->dur+q->turn;}
   for(int i=0;i<24;i++)S2.eth[i]=.5f+rf(r);
