@@ -506,7 +506,7 @@ def trail_pts(pos, t, K=9, dt=0.011):
     return [pos(max(0.0, t - j * dt)) for j in range(K)]
 
 def pendulum_wave(v):
-    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL LINE UP AT 1:00", "24 PENDULUMS. 1 PERFECT MOMENT."])
+    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK"])  # Playbook P21
     N, base, A, L = 24, v.rng.choice([28, 30, 32]), 0.55, 280
     hue0 = v.rng.random()
     rows = np.array([352 + i * 27 for i in range(N)], float)   # 352-973
@@ -534,7 +534,7 @@ def pendulum_wave(v):
     return title, "aligned at 60s"
 
 def orbit_sync(v):
-    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL MEET AT THE TOP AT 1:00", "24 ORBITS. 1 PERFECT MOMENT."])
+    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK"])  # Playbook P21
     N, base = 24, v.rng.choice([14, 15, 16, 18])
     hue0 = v.rng.random()
     rad = np.array([44 + i * 10.7 for i in range(N)])   # up to 290: clear of the right-hand buttons
@@ -566,7 +566,7 @@ def orbit_sync(v):
     return title, "aligned at 60s"
 
 def arc_sync(v):
-    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK", "THEY ALL LAND TOGETHER AT 1:00", "21 ARCS. 1 PERFECT MOMENT."])
+    title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK"])  # Playbook P21
     N, base = 21, v.rng.choice([6, 7, 8])
     hue0 = v.rng.random()
     AX, FY = 350.0, 930.0
