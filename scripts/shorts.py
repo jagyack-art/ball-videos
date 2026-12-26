@@ -13,6 +13,11 @@ Sync family (pendulum_wave, orbit_sync, arc_sync): every object starts together,
 note on every hit, forms 2-4 lines at labelled moments, and lines up again at exactly 1:00 with a riser from
 0:55, a flash, a shockwave and a chord. The on-screen counts are worked out from the real positions.
 
+Sync variety (Playbook P23): pendulum_wave, orbit_sync and arc_sync take a dot count from SYNC_COUNTS and a palette
+from SYNC_PALETTES, as optional 4th/5th arguments (or SYNC_COUNT / SYNC_PALETTE env vars):
+  python3 scripts/shorts.py pendulum_wave 143 out.mp4 18 fire
+Without them the format's old look is used (pendulum/orbit 24, arc 21, rainbow). The result line names both.
+
 Layout (TikTok safe zone, Playbook "Ball Escape" rule): drawing uses logical 720x1280 units, rendered at 1.5x to
 1080x1920. All text sits in the top band (title at TITLE_Y, counters/results at INFO_Y); the play area stays
 between y 335 and 1000, clear of TikTok's caption/username (bottom ~22%) and top tabs (top ~12%).
@@ -58,9 +63,11 @@ class Video:
         self.cache = {}
         self.sim = 0.0          # physics time of the current sub-step
         self.lead = 1.0 / FPS    # frames show the state one step ahead of their timestamp
+        self.bg = (0, 0, 0)
+        self.count = self.palette = None   # sync variety (P23), set from the command line
 
     def clear(self):
-        c = self.ctx; c.new_path(); c.set_source_rgb(0, 0, 0); c.paint()
+        c = self.ctx; c.new_path(); c.set_source_rgb(*self.bg); c.paint()
 
     def text(self, s, y, size, rgb=(1, 1, 1), x=None):
         c = self.ctx; c.new_path()
@@ -405,6 +412,43 @@ def guess_tune(v):
 # positions (phase keys) and labelled "N LINES" on screen, so every label is true.
 SYNC_T, HOLD = 60.0, 0.8      # at 1:00 the picture holds still for 0.8 s so the line-up is plain to see
 SYNC_END = 64.8
+SYNC_COUNTS = [15, 18, 21, 24, 30]
+SYNC_PALETTES = ["rainbow", "neon", "pastel", "fire", "ocean", "navy"]   # navy = white on navy
+
+def sync_setup(v, default_n):
+    """Playbook P23: dot count and palette for a sync video. Returns N, cols (one RGB per dot), accent(t), hue0."""
+    N = v.count or default_n
+    pal = v.palette or "rainbow"
+    assert N in SYNC_COUNTS, f"count must be one of {SYNC_COUNTS}"
+    assert pal in SYNC_PALETTES, f"palette must be one of {SYNC_PALETTES}"
+    hue0 = v.rng.random()
+    f = [i / (N - 1) for i in range(N)]
+    if pal == "rainbow":
+        cols = [hsv(hue0 + i / N) for i in range(N)]
+        accent = lambda t, o=0.0, s=0.85: hsv(hue0 + o + t * 0.02, s, 1)
+    elif pal == "neon":
+        neon = [(1.0, 0.1, 0.85), (0.1, 0.95, 1.0), (0.55, 1.0, 0.1), (1.0, 0.95, 0.15), (0.6, 0.3, 1.0)]
+        cols = [neon[i % 5] for i in range(N)]
+        accent = lambda t, o=0.0, s=0.85: neon[int(t * 0.4 + o * 5) % 5]
+    elif pal == "pastel":
+        cols = [hsv(hue0 + i / N, 0.38, 1) for i in range(N)]
+        accent = lambda t, o=0.0, s=0.85: hsv(hue0 + o + t * 0.02, 0.3, 1)
+    elif pal == "fire":
+        cols = [hsv(0.97 + 0.14 * x, 0.92, 1) for x in f]          # deep red -> orange -> amber
+        accent = lambda t, o=0.0, s=0.85: hsv(0.06 + 0.04 * math.sin(t * 0.3 + o * 6), 0.7, 1)
+    elif pal == "ocean":
+        cols = [hsv(0.44 + 0.2 * x, 0.8, 1) for x in f]            # green -> teal -> blue
+        accent = lambda t, o=0.0, s=0.85: hsv(0.52 + 0.06 * math.sin(t * 0.3 + o * 6), 0.55, 1)
+    else:   # navy: white dots on a deep navy background
+        v.bg = (0.03, 0.05, 0.17)
+        cols = [(0.86 + 0.14 * x, 0.9 + 0.1 * x, 1.0) for x in f]
+        accent = lambda t, o=0.0, s=0.85: (0.62, 0.78, 1.0)
+    v.used = f"count {N}, palette {'white on navy' if pal == 'navy' else pal}"
+    return N, cols, accent, hue0
+
+def sync_pitches(N, base):
+    # the same pitch range as the original 24 dots, however many dots there are
+    return [penta(round(i * 23 / (N - 1)) if N > 24 else i, base) for i in range(N)]
 
 def sync_tau(t):
     """Motion time: runs with the clock, stops for HOLD seconds at 1:00, then carries on."""
@@ -420,7 +464,8 @@ def find_pattern_moments(keyfn, lo=8.0, hi=52.0, gap=3.5):
             out.append((ts, n))
     return out
 
-def sync_hud(v, t, title, moments, hue0):
+def sync_hud(v, t, title, moments, hue0, accent=None):
+    acc = accent or (lambda tt, o=0.0, s=0.85: hsv(hue0 + o + tt * 0.02, s, 1))
     c = v.ctx
     v.text(title, TITLE_Y, 44)
     # timer: counts up, gold and pulsing for the last 5 s, then the result
@@ -433,7 +478,7 @@ def sync_hud(v, t, title, moments, hue0):
     x0, x1, yb = 190, 530, 308
     c.new_path(); c.set_source_rgba(1, 1, 1, 0.16); c.rectangle(x0, yb, x1 - x0, 4); c.fill()
     fr = min(1.0, t / SYNC_T)
-    c.set_source_rgba(*(hsv(hue0 + t * 0.01, 0.6, 1) if t < SYNC_T else (1, 0.85, 0.2)), 0.9)
+    c.set_source_rgba(*(acc(t * 0.5, 0.0, 0.6) if t < SYNC_T else (1, 0.85, 0.2)), 0.9)
     c.rectangle(x0, yb, (x1 - x0) * fr, 4); c.fill()
     for ts, n in moments:
         xx = x0 + (x1 - x0) * ts / SYNC_T; done = t >= ts
@@ -443,11 +488,11 @@ def sync_hud(v, t, title, moments, hue0):
     for ts, n in moments:
         if ts <= t < ts + 1.5:
             a = min(1, (ts + 1.5 - t) * 3)
-            v.text(f"{n} LINES", 340, 28, tuple(x * a + (1 - a) * 0 for x in hsv(hue0 + ts / 60, 0.5, 1)))
+            v.text(f"{n} LINES", 340, 28, tuple(x * a + (1 - a) * 0 for x in acc(ts, 0.0, 0.5)))
     if t >= SYNC_END - 3:
         v.follow(340)
 
-def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08):
+def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08, cols=None, accent=None):
     """k: cycles per minute for each object; pos(t)->(xs, ys); key(t)->phase keys (equal key = same line);
     draw(c, t, xs, ys, glow, boost) draws the scene; pans_fn(i, m) gives the stereo pan of hit m of object i."""
     N = len(k); v.lead = 0.0
@@ -485,7 +530,7 @@ def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08):
         if t >= SYNC_T:
             if not burst:
                 burst = True
-                for i in range(N): shards(v, xs[i], ys[i], hsv(hue0 + i / N), 5, (120, 520))
+                for i in range(N): shards(v, xs[i], ys[i], cols[i] if cols else hsv(hue0 + i / N), 5, (120, 520))
             dt = t - SYNC_T
             cx, cy = float(np.mean(xs)), float(np.mean(ys))
             for d0 in (0.0, 0.18):
@@ -497,7 +542,7 @@ def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08):
         c.restore()
         if t >= SYNC_T:   # one soft flash (no strobing)
             c.set_source_rgba(1, 1, 1, 0.17 * math.exp(-(t - SYNC_T) * 6)); c.paint()
-        sync_hud(v, t, title, moments, hue0)
+        sync_hud(v, t, title, moments, hue0, accent)
         v.emit(1.45)
         if t >= SYNC_END:
             return moments
@@ -507,14 +552,14 @@ def trail_pts(pos, t, K=9, dt=0.011):
 
 def pendulum_wave(v):
     title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK"])  # Playbook P21
-    N, base, A, L = 24, v.rng.choice([28, 30, 32]), 0.55, 280
-    hue0 = v.rng.random()
-    rows = np.array([352 + i * 27 for i in range(N)], float)   # 352-973
+    base, A, L = v.rng.choice([28, 30, 32]), 0.55, 280
+    N, cols, accent, hue0 = sync_setup(v, 24)
+    rows = np.array([352 + i * 621 / (N - 1) for i in range(N)], float)   # 352-973
+    BR = 10 * min(1.0, 621 / (N - 1) / 27 * 1.05)                         # dots shrink a little when packed tighter
     k = [base + i for i in range(N)]; kk = np.array(k, float)
     edge = CX + L * math.sin(A)
     def pos(t): return CX + L * np.sin(A * np.cos(2 * np.pi * kk * t / 60)), rows
     def key(t): return np.round(pos(t)[0])
-    cols = [hsv(hue0 + i / N) for i in range(N)]
     def draw(c, t, xs, ys, glow, boost):
         c.set_line_width(1); c.set_source_rgba(1, 1, 1, 0.1)
         for i in range(N): c.move_to(CX - L * 0.56, rows[i]); c.line_to(CX + L * 0.56, rows[i])
@@ -525,25 +570,26 @@ def pendulum_wave(v):
         for j in range(len(tp) - 1, 0, -1):
             a = 0.32 * (1 - j / len(tp))
             for i in range(N):
-                c.new_sub_path(); c.set_source_rgba(*cols[i], a); c.arc(tp[j][0][i], rows[i], 10 * (1 - 0.5 * j / len(tp)), 0, 2 * math.pi); c.fill()
-        c.set_line_width(2.5 + 3 * boost); c.set_source_rgba(*hsv(hue0 + t * 0.02), 0.55 + 0.4 * min(1, boost))
+                c.new_sub_path(); c.set_source_rgba(*cols[i], a); c.arc(tp[j][0][i], rows[i], BR * (1 - 0.5 * j / len(tp)), 0, 2 * math.pi); c.fill()
+        c.set_line_width(2.5 + 3 * boost); c.set_source_rgba(*accent(t), 0.55 + 0.4 * min(1, boost))
         for i in range(N): (c.move_to if i == 0 else c.line_to)(xs[i], rows[i])
         c.stroke()
-        for i in range(N): ball(c, xs[i], rows[i], 10 * (1 + 0.35 * glow[i] + 0.4 * boost), cols[i])
-    run_sync(v, title, k, [penta(i, 196) for i in range(N)], lambda i, m: -0.6 + 1.2 * i / (N - 1), pos, key, draw, hue0, 0.075)
-    return title, "aligned at 60s"
+        for i in range(N): ball(c, xs[i], rows[i], BR * (1 + 0.35 * glow[i] + 0.4 * boost), cols[i])
+    run_sync(v, title, k, sync_pitches(N, 196), lambda i, m: -0.6 + 1.2 * i / (N - 1), pos, key, draw, hue0,
+             0.075 * math.sqrt(24 / N), cols, accent)
+    return title, f"aligned at 60s; {v.used}"
 
 def orbit_sync(v):
     title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK"])  # Playbook P21
-    N, base = 24, v.rng.choice([14, 15, 16, 18])
-    hue0 = v.rng.random()
-    rad = np.array([44 + i * 10.7 for i in range(N)])   # up to 290: clear of the right-hand buttons
+    base = v.rng.choice([14, 15, 16, 18])
+    N, cols, accent, hue0 = sync_setup(v, 24)
+    rad = np.array([44 + i * 246 / (N - 1) for i in range(N)])   # up to 290: clear of the right-hand buttons
+    DR = 7.5 * min(1.0, 246 / (N - 1) / 10.7 * 1.1)
     k = [base + i for i in range(N)]; kk = np.array(k, float)
     def ang(t): return -math.pi / 2 + 2 * np.pi * kk * t / 60
     def pos(t):
         a = ang(t); return CX + rad * np.cos(a), CY + rad * np.sin(a)
     def key(t): return np.round(np.degrees(ang(t)) % 360, 1) % 360
-    cols = [hsv(hue0 + i / N) for i in range(N)]
     def draw(c, t, xs, ys, glow, boost):
         for i in range(N):   # ring guides light up when their dot passes the top
             c.new_sub_path(); c.set_line_width(1.2 + 2 * glow[i]); c.set_source_rgba(*cols[i], 0.08 + 0.5 * glow[i])
@@ -556,21 +602,23 @@ def orbit_sync(v):
                 a1 = a[i] - tail * j / segs; a2 = a[i] - tail * (j + 1) / segs
                 c.new_sub_path(); c.set_line_width(9 * (1 - j / segs) + 1); c.set_source_rgba(*cols[i], 0.42 * (1 - j / segs))
                 c.arc(CX, CY, rad[i], a2, a1); c.stroke()
-        c.set_line_width(2.2 + 3 * boost); c.set_source_rgba(*hsv(hue0 + 0.5 + t * 0.02, 0.5, 1), 0.5 + 0.4 * min(1, boost))
+        c.set_line_width(2.2 + 3 * boost); c.set_source_rgba(*accent(t, 0.5, 0.5), 0.5 + 0.4 * min(1, boost))
         c.move_to(CX, CY)
         for i in range(N): c.line_to(xs[i], ys[i])
         c.stroke()
-        for i in range(N): ball(c, xs[i], ys[i], 7.5 * (1 + 0.45 * glow[i] + 0.4 * boost), cols[i])
+        for i in range(N): ball(c, xs[i], ys[i], DR * (1 + 0.45 * glow[i] + 0.4 * boost), cols[i])
         ball(c, CX, CY, 6, (1, 1, 1), False)
-    run_sync(v, title, k, [penta(i, 130.81) for i in range(N)], lambda i, m: -0.5 + 1.0 * i / (N - 1), pos, key, draw, hue0, 0.085)
-    return title, "aligned at 60s"
+    run_sync(v, title, k, sync_pitches(N, 130.81), lambda i, m: -0.5 + 1.0 * i / (N - 1), pos, key, draw, hue0,
+             0.085 * math.sqrt(24 / N), cols, accent)
+    return title, f"aligned at 60s; {v.used}"
 
 def arc_sync(v):
     title = v.rng.choice(["WAIT FOR THE 60 SECOND MARK"])  # Playbook P21
-    N, base = 21, v.rng.choice([6, 7, 8])
-    hue0 = v.rng.random()
+    base = v.rng.choice([6, 7, 8])
+    N, cols, accent, hue0 = sync_setup(v, 21)
     AX, FY = 350.0, 930.0
-    rx = np.array([44 + i * 10.8 for i in range(N)])   # 44-260: ends at x 90-610, clear of the right-hand buttons
+    rx = np.array([44 + i * 216 / (N - 1) for i in range(N)])
+    DR = 8.5 * min(1.0, 216 / (N - 1) / 10.8 * 1.1)   # 44-260: ends at x 90-610, clear of the right-hand buttons
     ry = rx * 1.55                                     # tall arches fill the play area (top at y ~527)
     k = [2 * (base + i) for i in range(N)]; kk = np.array(k, float)   # even: every dot is back on the left at 1:00
     def u_of(t):
@@ -579,7 +627,6 @@ def arc_sync(v):
     def pos(t):
         ph = np.pi * (1 - u_of(t)); return AX + rx * np.cos(ph), FY - ry * np.sin(ph)
     def key(t): return np.round(u_of(t), 3)
-    cols = [hsv(hue0 + i / N) for i in range(N)]
     def draw(c, t, xs, ys, glow, boost):
         for i in range(N):
             c.save(); c.translate(AX, FY); c.scale(rx[i], ry[i]); c.new_sub_path(); c.arc(0, 0, 1, math.pi, 2 * math.pi); c.restore()
@@ -594,14 +641,14 @@ def arc_sync(v):
         for j in range(len(tp) - 1, 0, -1):
             a = 0.34 * (1 - j / len(tp))
             for i in range(N):
-                c.new_sub_path(); c.set_source_rgba(*cols[i], a); c.arc(tp[j][0][i], tp[j][1][i], 8.5 * (1 - 0.5 * j / len(tp)), 0, 2 * math.pi); c.fill()
-        c.set_line_width(2.2 + 3 * boost); c.set_source_rgba(*hsv(hue0 + 0.5 + t * 0.02, 0.5, 1), 0.5 + 0.4 * min(1, boost))
+                c.new_sub_path(); c.set_source_rgba(*cols[i], a); c.arc(tp[j][0][i], tp[j][1][i], DR * (1 - 0.5 * j / len(tp)), 0, 2 * math.pi); c.fill()
+        c.set_line_width(2.2 + 3 * boost); c.set_source_rgba(*accent(t, 0.5, 0.5), 0.5 + 0.4 * min(1, boost))
         for i in range(N): (c.move_to if i == 0 else c.line_to)(xs[i], ys[i])
         c.stroke()
-        for i in range(N): ball(c, xs[i], ys[i], 8.5 * (1 + 0.45 * glow[i] + 0.4 * boost), cols[i])
-    pit = [penta(i, 146.83) for i in range(N)]
-    run_sync(v, title, k, pit, lambda i, m: -0.65 if m % 2 == 0 else 0.65, pos, key, draw, hue0, 0.09)
-    return title, "aligned at 60s"
+        for i in range(N): ball(c, xs[i], ys[i], DR * (1 + 0.45 * glow[i] + 0.4 * boost), cols[i])
+    run_sync(v, title, k, sync_pitches(N, 146.83), lambda i, m: -0.65 if m % 2 == 0 else 0.65, pos, key, draw, hue0,
+             0.09 * math.sqrt(21 / N), cols, accent)
+    return title, f"aligned at 60s; {v.used}"
 
 # ---------------- 5. Marble Race ----------------
 def marble_race(v):
@@ -785,5 +832,9 @@ if __name__ == "__main__":
     fmt, seed, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     v = Video(out, seed)
     v.parts = []
+    cnt = sys.argv[4] if len(sys.argv) > 4 else os.environ.get("SYNC_COUNT")
+    pal = sys.argv[5] if len(sys.argv) > 5 else os.environ.get("SYNC_PALETTE")
+    v.count = int(cnt) if cnt else None
+    v.palette = pal or None
     title, result = FORMATS[fmt](v)
     v.finish(result, title, fmt)
