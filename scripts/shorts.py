@@ -356,9 +356,17 @@ TUNES = {
     "FUR ELISE - BEETHOVEN": "E5 D#5 E5 D#5 E5 B4 D5 C5 A4 C4 E4 A4 B4 E4 G#4 B4 C5 E4 E5 D#5 E5 D#5 E5 B4 D5 C5 A4 C4 E4 A4 B4 E4 C5 B4 A4",
     "ODE TO JOY - BEETHOVEN": "E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 E4 D4 D4 E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 D4 C4 C4 D4 D4 E4 C4 D4 E4 F4 E4 C4 D4 E4 F4 E4 D4 C4 D4 G3",
     "TWINKLE TWINKLE LITTLE STAR": "C4 C4 G4 G4 A4 A4 G4 F4 F4 E4 E4 D4 D4 C4 G4 G4 F4 F4 E4 E4 D4 G4 G4 F4 F4 E4 E4 D4",
+    "JINGLE BELLS": "E4 E4 E4 E4 E4 E4 E4 G4 C4 D4 E4 F4 F4 F4 F4 F4 E4 E4 E4 E4 D4 D4 E4 D4 G4 "
+                    "E4 E4 E4 E4 E4 E4 E4 G4 C4 D4 E4 F4 F4 F4 F4 F4 E4 E4 E4 G4 G4 F4 D4 C4",
+    "IN THE HALL OF THE MOUNTAIN KING - GRIEG": "A3 B3 C4 D4 E4 C4 E4 D#4 B3 D#4 D4 A#3 D4 A3 B3 C4 D4 E4 C4 E4 A4 G4 E4 C4 E4 G4",
 }
+# Playbook P22: a tune must not repeat within 7 days, so the Studio can pick it: GUESS_TUNE=<start of the name>
+
 def guess_tune(v):
-    name = v.rng.choice(list(TUNES)); notes = [note(n) for n in TUNES[name].split()]
+    name = v.rng.choice(list(TUNES))
+    want = os.environ.get("GUESS_TUNE", "").upper()
+    if want: name = next(n for n in TUNES if n.startswith(want))
+    notes = [note(n) for n in TUNES[name].split()]
     title = v.rng.choice(["DO YOU RECOGNISE THE TUNE?", "NAME THIS SONG BEFORE THE END", "EVERY BOUNCE PLAYS A NOTE"])
     R, G = 300.0, 1100.0
     x, y, vx, vy = CX + 40, CY + 150, v.rng.uniform(-260, 260), 400.0   # P14: first bounce by ~0.25 s
@@ -464,7 +472,7 @@ def find_pattern_moments(keyfn, lo=8.0, hi=52.0, gap=3.5):
             out.append((ts, n))
     return out
 
-def sync_hud(v, t, title, moments, hue0, accent=None):
+def sync_hud(v, t, title, moments, hue0, accent=None, label_fn=None):
     acc = accent or (lambda tt, o=0.0, s=0.85: hsv(hue0 + o + tt * 0.02, s, 1))
     c = v.ctx
     v.text(title, TITLE_Y, 44)
@@ -485,14 +493,22 @@ def sync_hud(v, t, title, moments, hue0, accent=None):
         c.set_source_rgba(1, 1, 1, 0.9 if done else 0.4); c.rectangle(xx - 1.5, yb - 4, 3, 12); c.fill()
     c.new_sub_path(); c.set_source_rgba(1, 0.85, 0.2, 1 if t >= SYNC_T else 0.6); c.arc(x1, yb + 2, 6, 0, 2 * math.pi); c.fill()
     # pattern label for 1.5 s after each moment; follow line once the result is up (P15)
+    extra = label_fn(t) if label_fn else None   # Playbook P24: a labelled mid-video moment (pendulum_wave only)
+    shown = False
     for ts, n in moments:
         if ts <= t < ts + 1.5:
             a = min(1, (ts + 1.5 - t) * 3)
-            v.text(f"{n} LINES", 340, 28, tuple(x * a + (1 - a) * 0 for x in acc(ts, 0.0, 0.5)))
+            txt = f"{extra}  {n} LINES" if extra else f"{n} LINES"
+            col = acc(ts, 0.0, 0.5)
+            if extra: a = 1.0; col = (0.55, 1.0, 0.85)
+            v.text(txt, 340, 28, tuple(x * a for x in col)); shown = True
+    if extra and not shown:
+        v.text(extra, 340, 26, (0.55, 1.0, 0.85))
     if t >= SYNC_END - 3:
         v.follow(340)
 
-def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08, cols=None, accent=None):
+def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08, cols=None, accent=None, label_fn=None,
+             label_chimes=()):
     """k: cycles per minute for each object; pos(t)->(xs, ys); key(t)->phase keys (equal key = same line);
     draw(c, t, xs, ys, glow, boost) draws the scene; pans_fn(i, m) gives the stereo pan of hit m of object i."""
     N = len(k); v.lead = 0.0
@@ -506,6 +522,8 @@ def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08, col
                 v.play("bell", pitches[i], gain * (0.55 if m == 0 or abs(ht - SYNC_T) < 1e-6 else 1), at=ht, pan=pans_fn(i, m))
     for ts, n in moments:
         v.play("chime", pitches[min(N - 1, N // 2 + 5)] * 2, 0.11, at=ts)
+    for lt in label_chimes:   # P24: a soft chime when the mid-video label changes
+        v.play("chime", pitches[min(N - 1, N // 2 + 2)] * 3, 0.07, at=lt, pan=0.2)
     v.play("riser", 5.0, 0.2, at=SYNC_T - 5.0)
     for s in range(int(SYNC_T) - 5, int(SYNC_T)):
         v.play("tick", 2200, 0.16, at=float(s))
@@ -542,7 +560,7 @@ def run_sync(v, title, k, pitches, pans_fn, pos, key, draw, hue0, gain=0.08, col
         c.restore()
         if t >= SYNC_T:   # one soft flash (no strobing)
             c.set_source_rgba(1, 1, 1, 0.17 * math.exp(-(t - SYNC_T) * 6)); c.paint()
-        sync_hud(v, t, title, moments, hue0, accent)
+        sync_hud(v, t, title, moments, hue0, accent, label_fn)
         v.emit(1.45)
         if t >= SYNC_END:
             return moments
@@ -575,8 +593,12 @@ def pendulum_wave(v):
         for i in range(N): (c.move_to if i == 0 else c.line_to)(xs[i], rows[i])
         c.stroke()
         for i in range(N): ball(c, xs[i], rows[i], BR * (1 + 0.35 * glow[i] + 0.4 * boost), cols[i])
+    def dna(t):   # Playbook P24: 'LOOKS LIKE DNA...' 0:24-0:30, then 'DOUBLE HELIX!' for 1.5 s at the two-line halfway moment
+        if 24.0 <= t < 30.0: return "LOOKS LIKE DNA..."
+        if 30.0 <= t < 31.5: return "DOUBLE HELIX!"
+        return None
     run_sync(v, title, k, sync_pitches(N, 196), lambda i, m: -0.6 + 1.2 * i / (N - 1), pos, key, draw, hue0,
-             0.075 * math.sqrt(24 / N), cols, accent)
+             0.075 * math.sqrt(24 / N), cols, accent, dna, (30.0,))
     return title, f"aligned at 60s; {v.used}"
 
 def orbit_sync(v):
