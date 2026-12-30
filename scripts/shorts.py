@@ -1,7 +1,7 @@
 """Satisfying physics shorts for TikTok, all drawn and voiced in code (no third-party audio or images).
 
 Usage: python3 scripts/shorts.py FORMAT SEED OUT.mp4
-FORMAT: pendulum_wave | orbit_sync | arc_sync | guess_tune | glass_smash
+FORMAT: pendulum_wave | orbit_sync | arc_sync | guess_tune | glass_smash | shape_pour (P26 test; SHAPE env picks the shape)
         (held back, still working: ring_rush | colour_war | marble_race | spiral_countdown)
 Prints one line: done: <seconds>s format=<f> title=<title> result=<what happened>
 Every format runs 61-66 s with something happening at least every second.
@@ -847,7 +847,195 @@ def spiral_countdown(v):
         if end is not None and t > end + 3:
             return title, "reached zero"
 
-FORMATS = {f.__name__: f for f in [pendulum_wave, orbit_sync, arc_sync, guess_tune, glass_smash,
+# ---------------- 8. Shape Pour (Playbook P26 test) ----------------
+# Coloured sand pours from a moving spout and settles only inside a hidden outline, bottom row first, so the
+# shape appears bit by bit. Grain i lands at exactly 60*(i+1)/N s: half full at 0:30, completely full at 1:00,
+# when the outline flashes and the name is revealed. Shapes: SHAPE env var picks one, else random.
+SHAPES = ["STAR", "HEART", "FISH", "HOUSE", "ROCKET", "CAT", "TREE", "ANCHOR", "UMBRELLA", "BELL"]
+
+def shape_path(c, name):
+    """Fill the shape into context c (logical units). Holes are cut with OPERATOR_CLEAR."""
+    def fill(): c.set_operator(cairo.OPERATOR_OVER); c.set_source_rgb(1, 1, 1); c.fill()
+    def hole(): c.set_operator(cairo.OPERATOR_CLEAR); c.fill(); c.set_operator(cairo.OPERATOR_OVER)
+    def poly(pts):
+        c.new_path(); c.move_to(*pts[0])
+        for p in pts[1:]: c.line_to(*p)
+        c.close_path()
+    def ell(x, y, rx, ry, a0=0, a1=2 * math.pi):
+        c.new_path(); c.save(); c.translate(x, y); c.scale(rx, ry); c.arc(0, 0, 1, a0, a1); c.restore(); c.close_path()
+    def stroke(w):
+        c.set_operator(cairo.OPERATOR_OVER); c.set_source_rgb(1, 1, 1); c.set_line_width(w)
+        c.set_line_cap(cairo.LINE_CAP_ROUND); c.stroke()
+    if name == "STAR":
+        pts = []
+        for k in range(10):
+            r = 255 if k % 2 == 0 else 105; a = -math.pi / 2 + k * math.pi / 5
+            pts.append((CX + r * math.cos(a), 720 + r * math.sin(a)))
+        poly(pts); fill()
+    elif name == "HEART":
+        ts = np.linspace(0, 2 * math.pi, 200)
+        pts = [(CX + 15 * 16 * math.sin(t) ** 3, 690 - 15 * (13 * math.cos(t) - 5 * math.cos(2 * t) - 2 * math.cos(3 * t) - math.cos(4 * t))) for t in ts]
+        poly(pts); fill()
+    elif name == "FISH":
+        ell(330, 710, 190, 120); fill()
+        poly([(480, 710), (600, 600), (600, 820)]); fill()       # tail
+        poly([(300, 595), (380, 545), (410, 600)]); fill()       # top fin
+        ell(220, 680, 20, 20); hole()                             # eye
+    elif name == "HOUSE":
+        poly([(140, 660), (CX, 465), (580, 660)]); fill()         # roof
+        c.new_path(); c.rectangle(185, 650, 350, 300); fill()     # walls
+        c.new_path(); c.rectangle(460, 500, 55, 110); fill()      # chimney
+        c.new_path(); c.rectangle(320, 820, 80, 130); hole()      # door
+        c.new_path(); c.rectangle(220, 700, 70, 70); hole()       # windows
+        c.new_path(); c.rectangle(430, 700, 70, 70); hole()
+    elif name == "ROCKET":
+        c.new_path(); c.move_to(CX, 455); c.curve_to(450, 540, 450, 640, 445, 820); c.line_to(275, 820)
+        c.curve_to(270, 640, 270, 540, CX, 455); c.close_path(); fill()        # body and nose
+        poly([(285, 700), (200, 860), (285, 820)]); fill()        # fins
+        poly([(435, 700), (520, 860), (435, 820)]); fill()
+        poly([(320, 820), (400, 820), (385, 870), (335, 870)]); fill()        # nozzle
+        poly([(330, 880), (390, 880), (CX, 960)]); fill()         # flame
+        ell(CX, 620, 42, 42); hole()                              # window
+    elif name == "CAT":
+        ell(CX, 750, 205, 180); fill()                            # head
+        poly([(180, 680), (195, 490), (320, 590)]); fill()       # ears
+        poly([(540, 680), (525, 490), (400, 590)]); fill()
+        ell(285, 720, 34, 22); hole(); ell(435, 720, 34, 22); hole()          # eyes
+        poly([(335, 790), (385, 790), (CX, 820)]); hole()         # nose
+        for s in (-1, 1):                                         # whisker gaps
+            for dy in (-12, 14):
+                c.new_path(); c.move_to(CX + s * 70, 815); c.line_to(CX + s * 200, 815 + dy * 2)
+                c.set_operator(cairo.OPERATOR_CLEAR); c.set_line_width(9); c.stroke(); c.set_operator(cairo.OPERATOR_OVER)
+    elif name == "TREE":
+        poly([(CX, 455), (470, 600), (250, 600)]); fill()
+        poly([(CX, 540), (530, 740), (190, 740)]); fill()
+        poly([(CX, 650), (590, 880), (130, 880)]); fill()
+        c.new_path(); c.rectangle(325, 875, 70, 85); fill()       # trunk
+    elif name == "ANCHOR":
+        c.new_path(); c.arc(CX, 500, 38, 0, 2 * math.pi); c.set_operator(cairo.OPERATOR_OVER); c.set_source_rgb(1, 1, 1)
+        c.set_line_width(26); c.stroke()                          # ring
+        c.new_path(); c.move_to(CX, 538); c.line_to(CX, 925); stroke(40)                  # shank
+        c.new_path(); c.move_to(250, 610); c.line_to(470, 610); stroke(34)               # stock
+        c.new_path(); c.arc(CX, 720, 210, math.radians(10), math.radians(170)); stroke(38)  # arms
+        poly([(135, 720), (120, 640), (205, 700)]); fill()        # flukes
+        poly([(585, 720), (600, 640), (515, 700)]); fill()
+    elif name == "UMBRELLA":
+        c.new_path(); c.arc(CX, 690, 250, math.pi, 2 * math.pi)  # canopy with scalloped edge
+        c.close_path(); fill()
+        for k in range(5):
+            ell(CX - 200 + 100 * k, 690, 50, 32, 0, math.pi); hole()
+        c.new_path(); c.move_to(CX, 450); c.line_to(CX, 420); stroke(14)                 # tip
+        c.new_path(); c.move_to(CX, 690); c.line_to(CX, 900); stroke(22)                 # shaft
+        c.new_path(); c.arc(CX - 45, 900, 45, 0, math.pi); stroke(22)                     # hook
+    elif name == "BELL":
+        c.new_path(); c.move_to(170, 870); c.curve_to(250, 820, 250, 760, 255, 640)
+        c.curve_to(262, 520, 300, 485, CX, 485); c.curve_to(420, 485, 458, 520, 465, 640)
+        c.curve_to(470, 760, 470, 820, 550, 870); c.close_path(); fill()                  # bell
+        c.new_path(); c.rectangle(170, 865, 380, 30); fill()                              # lip
+        ell(CX, 935, 40, 32); fill()                                                      # clapper
+        c.new_path(); c.arc(CX, 470, 26, 0, 2 * math.pi); fill()                          # crown
+    else:
+        raise ValueError(name)
+
+def shape_pour(v):
+    title = "GUESS THE SHAPE BEFORE 1:00"   # Playbook P26, word for word
+    want = os.environ.get("SHAPE", "").upper()
+    name = want if want in SHAPES else v.rng.choice(SHAPES)
+    # mask of the hidden shape, in logical units
+    ms = cairo.ImageSurface(cairo.FORMAT_A8, W, H); mc = cairo.Context(ms)
+    shape_path(mc, name); ms.flush()
+    stride = ms.get_stride()
+    mask = np.ndarray((H, stride), np.uint8, ms.get_data())[:, :W].copy()
+    CELL = 7
+    ys_, xs_ = np.mgrid[CELL // 2:H:CELL, CELL // 2:W:CELL]
+    ins = mask[ys_, xs_] > 127
+    tx, ty = xs_[ins].astype(float), ys_[ins].astype(float)
+    N = len(tx)
+    pri = ty + np.array([v.rng.uniform(0, CELL * 2.2) for _ in range(N)])     # bottom rows first, a little loose
+    order = np.argsort(-pri); tx, ty = tx[order], ty[order]
+    land = 60.0 * (np.arange(N) + 1) / N
+    SY, G = 388.0, 1500.0
+    # spout follows where the sand is landing (smoothed), so the stream pours down onto the pile
+    win = 70
+    csum = np.concatenate([[0], np.cumsum(tx)])
+    ahead = np.array([(csum[min(N, i + win)] - csum[i]) / (min(N, i + win) - i) for i in range(N)])
+    sx = np.copy(ahead)
+    for i in range(1, N): sx[i] = sx[i - 1] * 0.96 + ahead[i] * 0.04
+    sx = np.clip(sx, 150, 570)
+    fl = np.sqrt(2 * (ty - SY) / G)
+    launch = land - fl
+    hue0 = v.rng.random()
+    band = (np.arange(N) * 10 // N)
+    cols = [hsv(hue0 + 0.09 * b + v.rng.uniform(-0.01, 0.01), 0.62, v.rng.uniform(0.82, 1.0)) for b in band]
+    # sound: sand patter, a rising note every 2% and a chime every 10%, riser and chord into 1:00
+    last = -1
+    for i in range(N):
+        if land[i] - last >= 0.07:
+            v.play("tick", v.rng.uniform(2400, 3800), 0.07, at=float(land[i]), pan=(tx[i] - CX) / 360); last = land[i]
+    for j in range(1, 50):
+        v.play("note", penta(j % 15, 262), 0.2, at=60.0 * j / 50, pan=0.3 * math.sin(j))
+    for j in range(1, 10):
+        v.play("chime", penta(10 + j % 5, 262), 0.08, at=6.0 * j)
+    v.play("riser", 5.0, 0.18, at=55.0)
+    for s in range(55, 60): v.play("tick", 2200, 0.15, at=float(s))
+    v.play("boom", 55, 0.55, at=60.0)
+    for j, f in enumerate([note("C4"), note("G4"), note("C5"), note("E5"), note("G5")]):
+        v.play("piano", f, 0.14, at=60.0, pan=-0.4 + 0.2 * j)
+    # outline for the reveal only
+    cnts, _ = cv2.findContours((mask > 127).astype(np.uint8), cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    layer = cairo.ImageSurface(cairo.FORMAT_ARGB32, PW, PH); lc = cairo.Context(layer); lc.scale(SCALE, SCALE)
+    drawn = 0; v.parts = []; burst = False; v.lead = 0.0
+    GR = CELL * 0.66
+    while True:
+        t = v.t
+        while drawn < N and land[drawn] <= t + 1e-9:
+            lc.new_sub_path(); lc.set_source_rgb(*cols[drawn]); lc.arc(tx[drawn], ty[drawn], GR, 0, 2 * math.pi); lc.fill()
+            drawn += 1
+        v.clear(); c = v.ctx
+        c.save(); c.identity_matrix(); c.set_source_surface(layer, 0, 0); c.paint(); c.restore()
+        # grains in the air
+        if t < 60:
+            # launch times are not strictly in order (different drops), so scan a window
+            lo = max(0, drawn); hi = min(N, drawn + 400)
+            for i in range(lo, hi):
+                if launch[i] <= t < land[i]:
+                    u = (t - launch[i]) / fl[i]
+                    x = sx[i] + (tx[i] - sx[i]) * u; y = SY + (ty[i] - SY) * u * u
+                    c.new_sub_path(); c.set_source_rgb(*cols[i]); c.arc(x, y, GR * 0.8, 0, 2 * math.pi); c.fill()
+            spx = float(np.interp(t, launch, sx)) if t > launch[0] else float(sx[0])
+            c.set_source_rgb(0.75, 0.75, 0.8)
+            c.new_path(); c.move_to(spx - 34, 352); c.line_to(spx + 34, 352); c.line_to(spx + 8, 384); c.line_to(spx - 8, 384); c.close_path(); c.fill()
+            c.set_source_rgb(*cols[min(drawn, N - 1)])
+            c.new_path(); c.move_to(spx - 26, 356); c.line_to(spx + 26, 356); c.line_to(spx + 18, 366); c.line_to(spx - 18, 366); c.close_path(); c.fill()
+        else:
+            dt = t - 60
+            if not burst:
+                burst = True
+                for cn in cnts:
+                    for p in cn[:: max(1, len(cn) // 30)]:
+                        shards(v, float(p[0][0]), float(p[0][1]), (1, 0.85, 0.3), 2, (100, 400))
+            a = math.exp(-dt * 1.5) * 0.9 + 0.35
+            c.set_source_rgba(1, 0.85, 0.3, min(1, a)); c.set_line_width(4)
+            for cn in cnts:
+                c.new_path(); c.move_to(float(cn[0][0][0]), float(cn[0][0][1]))
+                for p in cn[1:]: c.line_to(float(p[0][0]), float(p[0][1]))
+                c.close_path(); c.stroke()
+            c.save(); c.identity_matrix()
+            c.set_source_rgba(1, 1, 1, 0.35 * math.exp(-dt * 4)); c.mask_surface(layer, 0, 0); c.restore()
+        c.save(); c.rectangle(0, 352, W, SAFE_BOTTOM - 352); c.clip(); step_draw_shards(v, 300); c.restore()
+        v.text(title, TITLE_Y, 44)
+        if t < 60:
+            sec = int(t); gold = t >= 55
+            v.text(f"0:{sec:02d}", 290, 50 + (10 * math.exp(-(t % 1) * 6) if gold else 0), (1, 0.85, 0.2) if gold else (1, 1, 1))
+            v.text(f"{int(100 * drawn / N)}% FILLED", 336, 24, (0.8, 0.8, 0.85))
+        else:
+            v.text(f"IT WAS... {name}!", 296, 48 + 10 * math.exp(-(t - 60) * 5), (1, 0.85, 0.2))
+            if t >= 61.5: v.follow(342)
+        v.emit(0.7)
+        if t >= 64.5:
+            return title, f"filled at 60s; shape {name}; {N} grains"
+
+FORMATS = {f.__name__: f for f in [pendulum_wave, orbit_sync, arc_sync, guess_tune, glass_smash, shape_pour,
                                    ring_rush, colour_war, marble_race, spiral_countdown]}
 
 if __name__ == "__main__":
